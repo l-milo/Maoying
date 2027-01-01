@@ -1,0 +1,8 @@
+docs/
+publish_r48/
+bin/
+obj/
+PROJECT_NOTES.md
+NuGet.Config
+app.ico
+*.user

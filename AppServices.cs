@@ -1816,9 +1816,41 @@ namespace PlayerShell
 
         // Apply measured results to matching session lines by exact LineUid and push ONLY lightweight badge updates.
         // NEVER rebuild session candidates, NEVER reorder lines, NEVER touch the user's current selection.
-        private static void HandleProbeBatchResults(List<QualityProbe.ProbeHubResult> results)
+        // r51c: 自检入口——空会话排序不应抛异常
+        public static void SortSessionCandidatesAndLinesSafeProbe()
         {
-            if (results == null || results.Count == 0) return;
+            SortSessionCandidatesAndLines(null);
+        }
+
+        // r51c: 播放器 P2 两连失败回传——按 LineUid 定位线路，30min 排序降权 + 徽章转失败态并重排
+        public static void ReportPlaybackLineFailure(string lineUid, string sourceId, string siteKey)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(lineUid)) return;
+                foreach (var kv in _sessions)
+                {
+                    var s = kv.Value; if (s == null || s.Candidates == null) continue;
+                    foreach (var c in s.Candidates)
+                    {
+                        if (c == null || c.Lines == null) continue;
+                        if (!string.IsNullOrEmpty(sourceId) && c.SourceId != sourceId) continue;
+                        var lv = c.Lines.FirstOrDefault(x => x != null && x.LineUid == lineUid);
+                        if (lv == null) continue;
+                        if (!string.IsNullOrEmpty(lv.ProbeKey)) QualityProbe.ProbeHub.ReportPlaybackFailure(lv.ProbeKey);
+                        lv.ProbeState = "timeout";
+                        _pendingLineProbeUpdates.Enqueue(new { candId = c.Id, lineUid = lv.LineUid, quality = lv.Quality ?? "", nominalQuality = lv.NominalQuality ?? "", qualityReal = lv.QualityReal, probeState = lv.ProbeState, failReason = "播放失败（线路无响应）", realWidth = lv.RealWidth, realHeight = lv.RealHeight, speedMbps = Math.Round(lv.SpeedMbps, 2) });
+                        ScheduleLineProbePush();
+                        lock (s.SyncRoot) { SortSessionCandidatesAndLines(s); }
+                        return;
+                    }
+                }
+            }
+            catch (Exception ex) { Storage.Log("ReportPlaybackLineFailure err: " + ex.Message); }
+        }
+
+        private static void HandleProbeBatchResults(List<QualityProbe.ProbeHubResult> results)
+        {            if (results == null || results.Count == 0) return;
             EnsureProbeHubWired();
             var touchedSessions = new HashSet<string>(StringComparer.Ordinal);
             foreach (var r in results)
@@ -1935,9 +1967,9 @@ namespace PlayerShell
         // LinesByUid maps by LineUid so reordering never breaks identity; RawLinesMap is kept aligned for consistency.
         private static void SortSessionCandidatesAndLines(DetailSession s)
         {
+            if (s == null || s.Candidates == null) return; // r51c: 边界修复——先判空再取字段
             bool isMovieSession = s.Item != null && string.Equals(s.Item.Kind, "movie", StringComparison.OrdinalIgnoreCase);
             int epConsS = isMovieSession ? 0 : QualityProbe.ConsensusEpCountBySite(s.Candidates.Where(c2 => c2 != null && c2.Lines != null).Select(c2 => c2.Lines.Where(l2 => l2 != null).Select(l2 => l2.EpCount)));
-            if (s == null || s.Candidates == null) return;
             foreach (var c in s.Candidates)
             {
                 if (c == null || c.Lines == null || c.Lines.Count == 0) continue;
@@ -2027,6 +2059,7 @@ namespace PlayerShell
                 var l = lines[i];
                 if (l == null) continue;
                 int es = QualityProbe.EffectiveQualityScore(l.QualityReal, l.Quality, l.NominalQuality, l.ProbeState);
+                if (!string.IsNullOrEmpty(l.ProbeKey) && QualityProbe.ProbeHub.IsPlaybackFailedRecently(l.ProbeKey)) es = 0; // r51c: 播放失败降权
                 int q = es == 10 && l.QualityScore > 0 ? l.QualityScore * 10 - 1 : es;
                 int epk = ignoreEp ? 0 : (epConsensus > 0 ? QualityProbe.ClampEpToConsensus(l.EpCount, epConsensus) : l.EpCount);
                 keyed.Add((l, epk, q, l.SpeedMbps, l.LineUid));
