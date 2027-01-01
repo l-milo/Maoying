@@ -1935,9 +1935,9 @@ namespace PlayerShell
         // LinesByUid maps by LineUid so reordering never breaks identity; RawLinesMap is kept aligned for consistency.
         private static void SortSessionCandidatesAndLines(DetailSession s)
         {
+            if (s == null || s.Candidates == null) return;
             bool isMovieSession = s.Item != null && string.Equals(s.Item.Kind, "movie", StringComparison.OrdinalIgnoreCase);
             int epConsS = isMovieSession ? 0 : QualityProbe.ConsensusEpCountBySite(s.Candidates.Where(c2 => c2 != null && c2.Lines != null).Select(c2 => c2.Lines.Where(l2 => l2 != null).Select(l2 => l2.EpCount)));
-            if (s == null || s.Candidates == null) return;
             foreach (var c in s.Candidates)
             {
                 if (c == null || c.Lines == null || c.Lines.Count == 0) continue;
@@ -1965,6 +1965,15 @@ namespace PlayerShell
                         int ep = isMovieSession ? 0 : QualityProbe.ClampEpToConsensus(l.EpCount, epConsS);
                         totalEp += ep;
                         if (ep > maxEp) maxEp = ep;
+                    }
+                    // Quality must come from a line that actually carries the max episode count — taking the
+                    // max quality over ALL lines let a 5-episode 4K line lend its badge to a 100-episode site.
+                    for (int i = 0; i < c.Lines.Count; i++)
+                    {
+                        var l = c.Lines[i];
+                        if (l == null) continue;
+                        int ep = isMovieSession ? 0 : QualityProbe.ClampEpToConsensus(l.EpCount, epConsS);
+                        if (ep != maxEp) continue;
                         int q = QualityProbe.EffectiveQualityScore(l.QualityReal, l.Quality, l.NominalQuality, l.ProbeState);
                         if (q > maxQ) maxQ = q;
                     }
@@ -2026,8 +2035,7 @@ namespace PlayerShell
             {
                 var l = lines[i];
                 if (l == null) continue;
-                int es = QualityProbe.EffectiveQualityScore(l.QualityReal, l.Quality, l.NominalQuality, l.ProbeState);
-                int q = es == 10 && l.QualityScore > 0 ? l.QualityScore * 10 - 1 : es;
+                int q = QualityProbe.EffectiveQualityScore(l.QualityReal, l.Quality, l.NominalQuality, l.ProbeState);
                 int epk = ignoreEp ? 0 : (epConsensus > 0 ? QualityProbe.ClampEpToConsensus(l.EpCount, epConsensus) : l.EpCount);
                 keyed.Add((l, epk, q, l.SpeedMbps, l.LineUid));
             }

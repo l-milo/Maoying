@@ -666,7 +666,10 @@ namespace PlayerShell
             int qReal480 = QualityProbe.EffectiveQualityScore(true, "480P", "4K", "downgraded");
             int qDown720 = QualityProbe.EffectiveQualityScore(true, "720P", "4K", "downgraded");
             int qReal1080 = QualityProbe.EffectiveQualityScore(true, "1080P", "720P", "probed");
+            int qInvalidReal = QualityProbe.EffectiveQualityScore(true, "", "4K", "probed");
+            int qInvalidRealBadLabel = QualityProbe.EffectiveQualityScore(true, "608P", "2K", "probed");
             Check("r3.score.real_beats_fake", qDown720 < qReal1080 && qFail4K < qReal480, "虚标4K实测720P必须排在真1080P后；测失败标称4K排在真480P后");
+            Check("r54.score.invalid_real_falls_back_to_nominal", qInvalidReal == 4799 && qInvalidRealBadLabel == 4599 && qReal480 > qInvalidReal, "无效实测标签回退到标称分，且任何有效实测分都高于标称分");
 
             int rkManual = QualityProbe.GetProbeQueueRank("480P", 9999, true, false);
             int rkEmbyUnl = QualityProbe.GetProbeQueueRank("", 1000, false, true);

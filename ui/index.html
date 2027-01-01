@@ -829,6 +829,17 @@ function detailIsMovie() {
   var it = (S.detail && S.detail.item) || S.detailItem || {};
   return String(it.kind || '') === 'movie';
 }
+function candMaxQAtEp(c, maxEp) {
+  if (!c || !Array.isArray(c.lines) || !c.lines.length) return 0;
+  var m = 0;
+  for (var i = 0; i < c.lines.length; i++) {
+    var l = c.lines[i];
+    if (lineEpCount(l) !== maxEp) continue;
+    var q = lineEffectiveScore(l);
+    if (q > m) m = q;
+  }
+  return m;
+}
 function candMaxEp(c) {
   if (!c || !Array.isArray(c.lines) || !c.lines.length) return 0;
   var m = 0;
@@ -857,9 +868,9 @@ function lineKeyCmp(a, b) {
   return A.uid.localeCompare(B.uid);
 }
 function candSortKeyOf(c) {
-  return detailIsMovie()
-    ? { mep: 0, mq: candMaxQEff(c), te: 0, id: String(c.id || '') }
-    : { mep: candMaxEp(c), mq: candMaxQEff(c), te: candTotalEp(c), id: String(c.id || '') };
+  if (detailIsMovie()) return { mep: 0, mq: candMaxQEff(c), te: 0, id: String(c.id || '') };
+  var mep = candMaxEp(c);
+  return { mep: mep, mq: candMaxQAtEp(c, mep), te: candTotalEp(c), id: String(c.id || '') };
 }
 function candKeyCmp(a, b) {
   var A = a.__ck || (a.__ck = candSortKeyOf(a)), B = b.__ck || (b.__ck = candSortKeyOf(b));
