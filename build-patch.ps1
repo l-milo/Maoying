@@ -20,7 +20,7 @@ try {
     $auMatch = [regex]::Match($auText, 'BuildRevision\s*=\s*(\d+)')
     if (-not $auMatch.Success) { throw '未在 AppUpdater.cs 里找到 BuildRevision 常量' }
     $buildRev = [int]$auMatch.Groups[1].Value
-    if ($version -le $buildRev) {
+    if ($version -lt $buildRev) { # r59: 源码 BuildRevision 与发版 tag 相等是正常状态，只有 tag 落后于代码才拒绝
         throw "Tag 版本号 $version 必须大于 AppUpdater.cs 里的 BuildRevision ($buildRev)，否则客户端会按防降级规则拒绝安装。发版前请先把 BuildRevision 改成 $version。"
     }
 

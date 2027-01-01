@@ -1,6 +1,6 @@
 ﻿# 猫影播放器（PlayerShell）项目交接说明
 
-> **当前状态（2027-01-01 21:4x，r59 交付）：本地源码与正式版 = r59（自检基线 136；智能选源第一批=播放反馈账本+信任分排序+智能优选按钮，见 r59 小节）；GitHub Release latest = r52；GitHub 源码 = 3b1deac（内容已含 r53 代码，BuildRevision=53；main 上带一版有自检回归的远端合并，见第七节）；r53 起（含 r54~r59）攒版本未打包未发，git 未提交，等用户明说「出」。**
+> **当前状态（2027-01-01 21:5x，r59 已发版）：本地源码与正式版 = r59（自检基线 136）；GitHub Release latest = r59（两资产已核验：MaoyingSetup.exe 207,582,850 字节 / MaoyingPatch.zip 834,410 字节，镜像下载补丁哈希一致）；GitHub 源码 = f5473ba（main：r54~r59 合并提交 + 远端审查修复以本地口径收束 + app.ico 进仓修复干净 clone 编译）；桌面纯净安装包已更新为 r59（E2E 全过：248 文件/LZX/0 pdb/四件套哈希一致/装后 selftest 136）。**
 > 版本号已统一：`AppUpdater.BuildRevision = 55` 与 `index.html` 的 `APP_BUILD_REVISION = 55`（双处一起升是铁律，见第六节第 5 条）。
 > **新会话 60 秒上手**：①读本节当前状态 → ②第一节产品方向（一切决策的依据）→ ③第六节铁律（动手前必读，尤其第 2 条「未说开工不动手」）→ ④第五节拿编译/自检/交付命令 → ⑤第七节看基线与待办 → ⑥第八节找最近一轮版本小节。改任何代码前：备份到 C:\dev\backups + 查猫影进程 + 核对版本号与哈希（防并行会话）。
 > （历史头部存档：2026-12-31 r47 时点曾记「GitHub latest=r37、正式版/源码=r47 本地版」，已被上方状态取代，详细史见第八节各版本小节。）
@@ -570,6 +570,7 @@
   - 纯组合现有通道（openPlayer/playEp），Bridge 零改动；无反馈数据时按钮=探测最优线，开箱即有用，随播放积累越来越准
 - 验证：编译 0 错 0 警；publish_r59；**隔离无头 selftest 136/136**（新增 r59.trust.sample/order/persist/coldstart 四条：样本统计与窗口过期、同档信任优先+跨档画质铁律、落盘往返一致、冷启动中性；publish 与正式版各一次）；双 HTML vm.Script 0 异常
 - 正式版同步：查进程（未运行）→ 脚本源目录核对 → 备份 `pre_r59_formal_sync_20270101_213647`；四件套 exe `0BACB04A6D5B2529`（未变）/ dll `B8FE608C6688F737` / index `D4F18AD0BE4FA080`（=59）/ player `733122656C27398C`；正式版自检 136/136
+- **发版（2027-01-01 21:54，用户说「出」）**：git 提交推送完成——本地 r54~r59 合并为一个提交（含 app.ico 进仓修复干净 clone 编译、build-patch.ps1 校验修正），远端两个审查修复 commit（cdff0f5/ff6b91b）merge 时以本地口径收束（远端 maxQ 修复意图已被本地 r54 代表线口径彻底覆盖、无效实测标签断言本地 r55 已有同条），合并收尾后推送树与已验证 r59 树逐字节一致（git diff 空）+ publish 自检 136 复确认；GitHub Release latest=r59（notes 涵盖 r53~r59 七轮），资产 MaoyingSetup.exe（207,582,850 字节）/ MaoyingPatch.zip（834,410 字节，version=59），latest 指向核验 ✓、两资产 size 与本地一致 ✓、gh-proxy.cc 镜像下载补丁 md5 一致 ✓；payload 重打（248 条目/0 pdb/flag+hostfxr 在/index 哈希一致）→ 安装器重建 → CLI E2E 全过（ok=true/248 文件/LZX 324→126MB/自动建子目录/四件套哈希一致/装后 selftest 136/临时快捷方式，用户桌面快捷方式未动）→ `D:\桌面\猫影安装包.exe` 已更新为 r59
 - 待用户真机验收：①正常看几集后（完播/退出混合）重进详情页看线路顺序是否把靠谱的线排前②详情页点「⚡ 智能优选」应直接起播第一站第一线③播放页换线弹窗点「⚡ 优选」应切到第一线④数据目录出现 play_feedback.json 且播放后增长
 - git/GitHub：未提交未推送，攒版本等「出」。
 
