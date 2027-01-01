@@ -691,9 +691,11 @@ namespace PlayerShell
             if (qualityReal && IsStandardProbedLabel(quality))
                 return QualityScoreOf(quality) * 10;
             if (string.Equals(probeState, "timeout", StringComparison.OrdinalIgnoreCase))
-                return 0;            // r51c: 实测身份只在标准档标签成立；标签无效/为空时回退标称档（保持实测→超时→标称顺序，
-            // 防止「曾实测成功后重测超时」的线被超时分支清零）。
-            string nl = qualityReal ? (nominalQuality ?? "") : nominalQuality;
+                return 0;
+            // Only a valid standard measurement outranks nominal tiers; invalid real labels fall back to nominal.
+            string nl = nominalQuality;
+            // r51b: nominal(自报)必须排在任何实测档之下——此前标称4K=39999压过实测1080P=10800，
+            // 未测线凭自报4K霸占队首（实测优先语义）。映射：4K 4799 / 2K·原画 4599 / 1080P 4399 / 720P 3999 / 480P 3599，全部低于实测480P=4800。
             switch (nl)
             {
                 case "4K": return 4799;
@@ -723,7 +725,7 @@ namespace PlayerShell
                 int h1 = has1 ? 1 : 0; // bottom line: playable from ep 1 when available
                 int tier = full ? 1 : 0;
                 int cnt = l.Eps.Count;
-                int q = EffectiveQualityScore(l.QualityReal, l.Quality, l.NominalQuality, l.ProbeState) == 10 && l.QualityScore > 0 ? l.QualityScore * 10 - 1 : EffectiveQualityScore(l.QualityReal, l.Quality, l.NominalQuality, l.ProbeState);
+                int q = EffectiveQualityScore(l.QualityReal, l.Quality, l.NominalQuality, l.ProbeState);
                 double spd = l.SpeedMbps;
                 bool better = false;
                 if (h1 != bestHas1) better = h1 > bestHas1; // 第1集/正片底线
