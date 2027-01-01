@@ -773,6 +773,8 @@ namespace PlayerShell
                     PushStateNow();
                     ShowHud("点屏幕上方横幅一键回详情页换源", 3800);
                     Storage.Log("P2 auto-reload already failed, offering one-click source switch banner");
+                    // r51c: 播放失败反馈闭环——该线路 30min 排序降权 + 详情页徽章转失败态
+                    try { AppServices.ReportPlaybackLineFailure(_cur != null ? _cur.LineUid : "", _cur != null ? _cur.SourceId : "", _cur != null ? _cur.SiteKey : ""); } catch { }
                 }
             }
             catch (Exception ex)

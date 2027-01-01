@@ -614,7 +614,7 @@ namespace PlayerShell
             return vd;
         }
 
-        public async Task<ResolvedPlay> PlayAsync(SourceConfig cfg, string flag, string playId)
+        public async Task<ResolvedPlay> PlayAsync(SourceConfig cfg, string flag, string playId, CancellationToken ct = default)
         {
             await EnsureReadyAsync(cfg);
             var parts = (playId ?? "").Split('|');
@@ -648,7 +648,7 @@ namespace PlayerShell
                         var ireq = new HttpRequestMessage(HttpMethod.Get, iu);
                         AddAuthHeader(ireq, cfg, true);
                         return ireq;
-                    });
+                    }, ct);
                     if (iresp.IsSuccessStatusCode)
                     {
                         using var idoc = JsonDocument.Parse(await iresp.Content.ReadAsStringAsync());

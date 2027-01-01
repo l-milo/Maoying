@@ -455,6 +455,29 @@ namespace PlayerShell
                     .Take(Math.Max(0, maxUnlabeledTotal)).ToList();
                 foreach (int i in ordered) res.Add((i, 2));
             }
+
+            // r51c wave D: 标称偏低抽样——全场目标档是 4K，而某站最高标称只有 720P/1080P 时，
+            // 该站可能把真高清标低了。每站抽 1 条其最高标称线（未实测、不在冷却）进 phase 2，预算封顶 8。
+            if (targetTier > 0 && targetTier < 4000)
+            {
+                var siteTop = new Dictionary<int, (int tier, int idx)>();
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    var x = lines[i];
+                    if (x == null || x.IsEmby || x.AlreadyReal || !Eligible(x)) continue;
+                    int t = ProbeTierScore(x.NomLabel);
+                    if (t <= 0 || t >= targetTier) continue;
+                    if (!siteTop.TryGetValue(x.SiteId, out var cur) || t > cur.tier)
+                        siteTop[x.SiteId] = (t, i);
+                }
+                var dPicks = siteTop.Values
+                    .Where(v => !string.IsNullOrEmpty(lines[v.idx].LineKey) && !ProbeHub.IsFailedRecently(lines[v.idx].LineKey))
+                    .OrderByDescending(v => lines[v.idx].EpCount)
+                    .ThenBy(v => v.idx)
+                    .Take(8)
+                    .Select(v => v.idx);
+                foreach (int i in dPicks) res.Add((i, 2));
+            }
             return res;
         }
 
@@ -695,8 +718,7 @@ namespace PlayerShell
                 return QualityScoreOf(quality) * 10;
             if (string.Equals(probeState, "timeout", StringComparison.OrdinalIgnoreCase))
                 return 0;
-            // Treat an invalid real label as missing measurement; retain the nominal tier rather than
-            // dropping to the generic unknown score. Only a standard real label can outrank nominal tiers.
+            // Only a valid standard measurement outranks nominal tiers; invalid real labels fall back to nominal.
             string nl = nominalQuality;
             // r51b: nominal(自报)必须排在任何实测档之下——此前标称4K=39999压过实测1080P=10800，
             // 未测线凭自报4K霸占队首（实测优先语义）。映射：4K 4799 / 2K·原画 4599 / 1080P 4399 / 720P 3999 / 480P 3599，全部低于实测480P=4800。
@@ -2131,6 +2153,21 @@ namespace PlayerShell
                 return _failedAt.TryGetValue(key, out t) && (DateTime.UtcNow.Ticks - t) < FailCooldownTicks;
             }
 
+            // r51c: 播放失败反馈闭环——某条线真机播放卡死（P2 两连失败）时由播放器回传，30 分钟内排序降权
+            // （等效 timeout=0，掉到未实测标称之下），探测冷却 10min 不自动补测；再次探测成功即清除。
+            private static readonly ConcurrentDictionary<string, DateTime> _playbackFailedAt = new ConcurrentDictionary<string, DateTime>(StringComparer.Ordinal);
+            public static void ReportPlaybackFailure(string lineKey)
+            {
+                if (string.IsNullOrEmpty(lineKey)) return;
+                _playbackFailedAt[lineKey] = DateTime.UtcNow;
+                _failedAt[lineKey] = DateTime.UtcNow.Ticks;
+            }
+            public static bool IsPlaybackFailedRecently(string lineKey)
+            {
+                return _playbackFailedAt.TryGetValue(lineKey, out var t) && (DateTime.UtcNow - t).TotalMinutes < 30;
+            }
+            internal static void ClearPlaybackFailure(string lineKey) { _playbackFailedAt.TryRemove(lineKey, out _); }
+
             public static void RetainOnlyCandidate(string sessionId, string candidateId)
             {
                 var dropped = new List<ProbeHubItem>();
@@ -2274,7 +2311,14 @@ namespace PlayerShell
                         await _wake.WaitAsync();
                         ProbeHubItem job = null;
                         var snap = _pending.Values.OrderBy(x => QualityProbe.GetProbeQueueRank(x.NomLabel, x.Priority, x.ManualPriority, x.Src != null && string.Equals(x.Src.Kind, "emby", StringComparison.OrdinalIgnoreCase), x.Line != null && QualityProbe.IsFreeFlagLine(x.Line.Flag, x.Line.IsFree), !string.IsNullOrEmpty(x.SearchCardKey))).ThenBy(x => x.SlowSite ? 1 : 0).ThenByDescending(x => x.Priority).ThenByDescending(x => x.NomScore).ThenBy(x => x.Seq).Take(32).ToList();
-                        foreach (var cand in snap) { if (_pending.TryRemove(cand.LineKey, out job)) break; }
+                        // r51c: 领取即原子占位 _inFlight——修「取出后才标记」窗口内重复提交导致同线并发双测。
+                        foreach (var cand in snap)
+                        {
+                            if (!_pending.TryRemove(cand.LineKey, out var taken)) continue;
+                            if (_inFlight.TryAdd(taken.LineKey, 1)) { job = taken; break; }
+                            // 已有同线任务在跑：把较新的放回 pending（保序），防止丢更新
+                            _pending.AddOrUpdate(taken.LineKey, taken, (_, cur) => cur.Seq > taken.Seq ? cur : taken);
+                        }
                         if (job == null) continue;
                         if (job.Stage3Auto && !job.ManualPriority && !job.Force && ShouldSkipBeforeRun != null)
                         {
@@ -2282,12 +2326,12 @@ namespace PlayerShell
                             try { dropBeforeRun = ShouldSkipBeforeRun(job); } catch { }
                             if (dropBeforeRun)
                             {
+                                _inFlight.TryRemove(job.LineKey, out _);
                                 try { if (JobDroppedBeforeRun != null) JobDroppedBeforeRun(job); } catch { }
                                 continue;
                             }
                         }
-                        if (PauseByPlayback && !job.ManualPriority) { RequeuePending(job); await Task.Delay(300); continue; }
-                        _inFlight[job.LineKey] = 1;
+                        if (PauseByPlayback && !job.ManualPriority) { _inFlight.TryRemove(job.LineKey, out _); RequeuePending(job); await Task.Delay(300); continue; }
                         int rid = Interlocked.Increment(ref _runSeq);
                         try { await RunOne(job, rid); } finally { _inFlight.TryRemove(job.LineKey, out _); }
                     }
@@ -2309,6 +2353,9 @@ namespace PlayerShell
                         // r53: 连续解析不出的慢站自动探测只给 5s（手动仍 15s，用户在等这一条）
                         int resMs = SiteBreaker.ResolveBudgetFor(job.SlowSite, job.ManualPriority);
                         string resKey = ResolveSiteKey(job);
+                        // r51c: 解析单独预算——超时取消底层任务（Emby 内部网络调用已接 token），不再白占连接
+                        using var resolveCts = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+                        resolveCts.CancelAfter(resMs);
                         var playTask = Task.Run(async () =>
                         {
                             try
@@ -2319,13 +2366,14 @@ namespace PlayerShell
                                     if (ch != null) return await ch.PlaySiteAsync(job.Cat, job.Line.Flag, pid, resMs, "", cts.Token, forProbe: true);
                                     return (ResolvedPlay)null;
                                 }
-                                if (job.JsonSite != null) return await AppServices.Json.PlayAsync(job.JsonSite, job.Line.Flag, pid);
-                                if (job.Src != null && job.Src.Kind == "emby") return await AppServices.Emby.PlayAsync(job.Src, job.Line.Flag, pid);
+                                if (job.JsonSite != null) return await AppServices.Json.PlayAsync(job.JsonSite, job.Line.Flag, pid); // 同步直链，无需取消
+                                if (job.Src != null && job.Src.Kind == "emby") return await AppServices.Emby.PlayAsync(job.Src, job.Line.Flag, pid, resolveCts.Token);
                             }
                             catch { }
                             return (ResolvedPlay)null;
                         });
                         try { await Task.WhenAny(playTask, Task.Delay(resMs, cts.Token)); } catch { }
+                        if (!playTask.IsCompleted) { try { resolveCts.Cancel(); } catch { } } // r51c: 超时后取消底层解析
                         if (cts.IsCancellationRequested)
                         {
                             if (job.SpeedOnly) { if (PauseByPlayback) ReleaseSpeedOnlyCooldown(job.LineKey); return; }
@@ -2440,7 +2488,9 @@ namespace PlayerShell
                                 if (TryGetProbedDetail(job.LineKey, out pl, out ps, out keepMb, out pw, out ph)) { } else keepMb = 0;
                                 if (dims.mbps > 0.01) keepMb = Math.Round(dims.mbps, 1); // r40: probe-measured download rate wins
                                 RememberProbed(job.LineKey, realLbl, realSc, keepMb, dims.w, dims.h);
+                                ClearPlaybackFailure(job.LineKey); // r51c: 重测成功清播放失败降权
                                 _probedByUrl[uk] = new QVal { Label = realLbl, Score = realSc, Real = true, Mbps = keepMb, Width = dims.w, Height = dims.h };
+                                if (_probedByUrl.Count > 8000) { foreach (var kvOld in _probedByUrl.Keys.Take(2000)) _probedByUrl.TryRemove(kvOld, out _); } // r51c: URL 缓存有界
                                 Storage.Log("Probe ok flag=" + (job.Line.Flag ?? "") + " got=" + dims.w + "x" + dims.h + " label=" + realLbl + " mbps=" + keepMb.ToString("0.0") + (job.ManualPriority ? " manual" : " auto") + (embySrc ? " emby" : "") + " ms=" + rsw.ElapsedMilliseconds + (job.SlowSite ? " slow" : ""));
                                 // 1) Emit resolution badge IMMEDIATELY (2-4s), never held hostage by the speed test.
                                 EnqueueResult(new ProbeHubResult { LineKey = job.LineKey, LineUid = job.LineUid, SessionId = job.SessionId, SearchCardKey = job.SearchCardKey, NomLabel = job.NomLabel, Label = realLbl, Score = realSc, Mbps = keepMb, Width = dims.w, Height = dims.h });

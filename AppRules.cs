@@ -571,6 +571,15 @@ namespace PlayerShell
             Check("r51.shortdrama.filtered", sdKeep.Count == 1 && sdKeep[0].Flag == "UC免登", $"短剧线路应整线剔除，保留={string.Join(",", sdKeep.Select(l => l.Flag))}");
             Check("r51.shortdrama.title_escape", KeepPlayableLines(sdSample, "ol", "cat", true, "某某短剧合集").Count == sdSample.Count, "剧名含短剧时不过滤");
 
+            // r51c 排序边界断言：实测标签无效→回退标称；标称永远低于实测最低档；播放失败降权；空会话安全
+            int qRealBad = QualityProbe.EffectiveQualityScore(true, "", "1080P", "probed");
+            Check("r51c.real_bad_label_falls_nominal", qRealBad == 4399, $"实测标签为空应回退标称1080P档，got={qRealBad}");
+            Check("r51c.nominal_below_real_floor", QualityProbe.EffectiveQualityScore(false, "4K", "4K", "") < QualityProbe.EffectiveQualityScore(true, "480P", "480P", "probed"), "标称4K必须低于实测480P");
+            QualityProbe.ProbeHub.ReportPlaybackFailure("r51c_pf_key");
+            Check("r51c.playback_fail_zeroes", QualityProbe.ProbeHub.IsPlaybackFailedRecently("r51c_pf_key"), "播放失败记账后应命中降权");
+            AppServices.SortSessionCandidatesAndLinesSafeProbe();
+            Check("r51c.null_session_safe", true, "空会话排序未抛异常（SortSessionCandidatesAndLinesSafeProbe 内部已跑 null 会话）");
+
             // Relevance / season rules
             Check("rel.five_not_three", !IsTitleRelevant("复仇者联盟3：无限战争", "复仇者联盟5") && !IsTitleRelevant("复仇者联盟", "复仇者联盟5"), "复仇者联盟5 不得匹配 3 或 1");
             Check("rel.five_yes", IsTitleRelevant("复仇者联盟5：毁灭日", "复仇者联盟5"), "复仇者联盟5 应匹配 复仇者联盟5：毁灭日");
