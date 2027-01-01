@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>猫影</AssemblyName>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <AssemblyTitle>猫影</AssemblyTitle>
+    <Product>猫影</Product>
+    <RootNamespace>PlayerShell</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <InformationalVersion>1.0.0</InformationalVersion>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
+    <NoWarn>$(NoWarn);MSB3277</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+  </ItemGroup>
+  <Target Name="StripWebView2WpfReference" BeforeTargets="ResolveAssemblyReference">
+    <ItemGroup>
+      <Reference Remove="Microsoft.Web.WebView2.Wpf" />
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)" Condition="'%(ReferenceCopyLocalPaths.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+      <ReferencePath Remove="@(ReferencePath)" Condition="'%(ReferencePath.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+  <ItemGroup>
+    <None Remove="libmpv-2.dll" />
+    <None Include="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="vulkan-1.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="runtime/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="ui/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="RemoveWpfPublishArtifacts" AfterTargets="Publish">
+    <ItemGroup>
+      <WpfPublishFile Include="$(PublishDir)**\PresentationCore*.dll;$(PublishDir)**\PresentationFramework*.dll;$(PublishDir)**\PresentationUI*.dll;$(PublishDir)**\WindowsBase*.dll;$(PublishDir)**\DirectWriteForwarder.dll;$(PublishDir)**\wpfgfx_cor3.dll;$(PublishDir)**\D3DCompiler_47_cor3.dll;$(PublishDir)**\PenImc_cor3.dll;$(PublishDir)**\WindowsFormsIntegration*.dll;$(PublishDir)**\System.Printing.dll;$(PublishDir)**\vcruntime140_cor3.dll;$(PublishDir)**\PresentationNative_cor3.dll" />
+    </ItemGroup>
+    <Delete Files="@(WpfPublishFile)" />
+  </Target>
+</Project>
