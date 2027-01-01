@@ -20,7 +20,7 @@ namespace PlayerShell
     public static class AppUpdater
     {
         // Local internal build number. Only remote tags with a larger number (e.g. r27 > 26) are offered as updates.
-        public const int BuildRevision = 53;
+        public const int BuildRevision = 59;
         public const string RepoOwner = "l-milo";
         public const string RepoName = "Maoying";
         public const string PatchAssetName = "MaoyingPatch.zip";

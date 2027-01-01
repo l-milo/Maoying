@@ -622,7 +622,7 @@
 </div>
 
 <div class="popup" id="popLine">
-  <div class="pop-head">切换线路（当前站点内秒切）</div>
+  <div class="pop-head" style="display:flex;align-items:center;justify-content:space-between;"><span>切换线路（当前站点内秒切）</span><button class="btn-mini" id="btnSmartLine">⚡ 优选</button></div>
   <div class="pop-list" id="lineList"></div>
 </div>
 
@@ -2015,6 +2015,14 @@
     e.stopPropagation();
     UI.epOrder = UI.epOrder === 1 ? -1 : 1;
     buildEpPopup();
+  });
+  $('btnSmartLine').addEventListener('click', function(e) { // r59 智能优选：切到当前站点排序第一的线路
+    e.stopPropagation();
+    if (!S.lines || !S.lines.length) { showHud('没有可切换的线路', 1600); return; }
+    if ((S.lineIdx || 0) === 0) { showHud('已在优选线路', 1600); closePopup(); return; }
+    closePopup();
+    send({ act: 'playEp', lineIdx: 0, lineUid: (S.lines[0] || {}).lineUid || '', epIndex: S.curEp || 0 });
+    showHud('已切换到智能优选线路…', 1600);
   });
 
   // ---------------- Auto-hide & hover tracking ----------------

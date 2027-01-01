@@ -1,14 +1,25 @@
 ﻿# 猫影播放器（PlayerShell）项目交接说明
 
-> 最后核对时间：2026-12-31（r47 本地版完成；GitHub 仍 r37；r38~r47 攒版本未发；UTC+8）
-> 当前真实状态一句话：**GitHub Release `l-milo/Maoying` **r37**（latest），桌面纯净安装包 `D:\桌面\猫影安装包.exe` 与补丁包为 r37；正式版 `D:\猫影\Windows正式版` 与源码 `C:\dev\PlayerShell` 为 **r47 本地版**（r47 瘦身轮：死代码清扫+磁盘清理；r38 播放页 P0 + r39 预览缓存 + r40 搜索按源分卡 + r41 搜索/详情探测大改 + r42 同名片按源合并/源名朱砂 + r43 相关片名降级/按实测画质排序 + r44 季不匹配降级与加载文案 + r45 详情探测漏斗重做/原画按 2K/探测修复/显示排序，攒版本模式：**用户明说「出」才发 GitHub**，r38~r47 均未发）。**
-> 版本号已统一：`AppUpdater.BuildRevision = 47` 与 `index.html` 的 `APP_BUILD_REVISION = 47` 同步（r37 已发布，r38~r47 本地攒版）。
+> **当前状态（2027-01-01 21:4x，r59 交付）：本地源码与正式版 = r59（自检基线 136；智能选源第一批=播放反馈账本+信任分排序+智能优选按钮，见 r59 小节）；GitHub Release latest = r52；GitHub 源码 = 3b1deac（内容已含 r53 代码，BuildRevision=53；main 上带一版有自检回归的远端合并，见第七节）；r53 起（含 r54~r59）攒版本未打包未发，git 未提交，等用户明说「出」。**
+> 版本号已统一：`AppUpdater.BuildRevision = 55` 与 `index.html` 的 `APP_BUILD_REVISION = 55`（双处一起升是铁律，见第六节第 5 条）。
+> **新会话 60 秒上手**：①读本节当前状态 → ②第一节产品方向（一切决策的依据）→ ③第六节铁律（动手前必读，尤其第 2 条「未说开工不动手」）→ ④第五节拿编译/自检/交付命令 → ⑤第七节看基线与待办 → ⑥第八节找最近一轮版本小节。改任何代码前：备份到 C:\dev\backups + 查猫影进程 + 核对版本号与哈希（防并行会话）。
+> （历史头部存档：2026-12-31 r47 时点曾记「GitHub latest=r37、正式版/源码=r47 本地版」，已被上方状态取代，详细史见第八节各版本小节。）
+
+## 一、产品方向与路线（先读这个；2027-01-01 用户拍板，长期有效，同步存于 W 全局规则第 10 条与 user-w 记忆库 maoying/product-direction.md）
+- **一句话定位：猫影的核心不是播放视频，而是自动帮用户找到最值得播放的资源**——「输入片名 → 秒出结果 → 自动找到最高清最完整最流畅的可用线路 → 点击即播」，用户不需要懂片源/线路/辨真假 4K。
+- 功能五层级：P0 聚合搜索（快/全/准）、P0 真实画质探测（**核心卖点**：不信虚标）、P0 智能线路排序（点开详情第一条就值得播）、P0 播放与加载（起播快/不卡/拖动快/断流恢复）、P1 观看体验（预览/字幕/弹幕/续播/连播）。
+- 精力分配：探测 25~30%｜排序与选源 20~25%｜播放 20%｜搜索 15~20%｜内存/效率 10%｜UI 5%｜更新安全与维护 5%（并行推进不等最后）。
+- **版本路线（主题为准，编号顺延实际版本）**：①核心正确性 ✅（=r51b/r51c/r54 批次一/r55 部分覆盖）→ ②**画质探测专项（下一轮）**：可播线路识别率 ≥95%、准确率、速度、失败分类；首帧无图 267 次×10~18s 为最大浪费源（原批次三的首帧治理并入此轮）→ ③核心效率专项：增量排序、优先队列、重复请求合并、固定窗口推送（原批次二/三剩余）→ ④播放性能专项：起播/快进/切集切线/智能缓冲/故障恢复/主播放绝对优先 → ⑤智能选源：播放反馈采集（起播耗时/缓冲/卡顿本地记账喂排序）→ **「智能优选」自动选线闭环**（新能力，动排序前单独预审；保留手动模式）→ ⑥长期稳定：内存治理/缓存回收/异常恢复/更新安全（原批次五）。
+- 验收指标表（目标非现状）：启动至可操作≤1s｜缓存命中搜索≤100ms｜联网首批≤1s｜详情首批线路≤1s｜已缓存画质≤100ms｜**可播线路画质识别率≥95%**（不可播线路单独统计）｜首次起播≤2s｜预览缓存命中≤50ms｜同线重复并发探测=0｜实测被虚标反超=0｜错误回填=0；联网项固定片源同网络对比。
+- **不做清单（长期有效）**：大规模重写、砍一半代码、换播放内核、换前端栈、堆设置开关、反复推翻界面、为跑分加并发、核心体验未成前堆辅助功能。
+- 宣传口径：不信虚标，探测真实画质 / 全网搜片，自动筛选优质线路 / 多源比对，寻找更完整的剧集 / 少一点挑选，多一点观看。主语——**猫影，让好片源自己排到前面。**
+- 已核实技术点（✅已修勿重做 / ⚠️真问题待做 / 🆕新能力）与批次剩余清单 → **第七节（活页，每次交付后只更新那里）**。
 > **最新铁律（用户 r34 实测后明确）：以后不做真机验证——不启动测试猫影 GUI、不抓图、不自测播放器效果、不碰用户鼠标键盘，由用户自己真机验收；只做改前备份、编译 0 错、隔离纯逻辑 `--selftest` 和 HTML JS `vm.Script` 语法检查（安装器只做命令行落盘与文件校验 E2E）。**（2026-12-31 r39 用户本人解除限制：「开工，你可以自己用真机验收」；执行口径=允许真机验收、优先靠日志拿数字、不硬性接管用户鼠标键盘。r41 本轮只做编译+隔离 selftest+HTML 语法+JS 逻辑单测，未启动 GUI 真机。）
 
-## 一、这是什么软件
+## 二、这是什么软件
 「猫影」是 Windows 桌面视频播放器：C# WinForms（.NET 8）+ WebView2 做界面外壳，界面是本地 HTML/JS，播放内核是 mpv（libmpv-2.dll）。支持「猫源（Cat 类源，内置 Node 运行时跑）」、Emby 服务器源、JSON 接口源。支持 Win10 / Win11 64 位，不支持 Win7。
 
-## 二、源码在哪里（只改这两个工程）
+## 三、源码与工程（只改这两个工程）
 
 ### 1. 播放器本体源码：C:\dev\PlayerShell
 - 工程文件：C:\dev\PlayerShell\PlayerShell.csproj（net8.0-windows、WinForms、输出程序名「猫影」，RootNamespace 仍为 `PlayerShell`；WebView2 依赖，发布后会自动剔除 WPF 多余 dll；libmpv-2.dll、vulkan-1.dll、ui/、runtime/ 会随发布拷贝）
@@ -36,34 +47,30 @@
 - 当前功能（r20 起）：选任意父目录会自动在其下新建「猫影」子文件夹（已叫「猫影」则不套两层，盘根路径已防 `D:猫影` 相对路径坑）；装完自检 hostfxr.dll/coreclr.dll 等关键文件（缺失则抛中文大白话原因且**不创建桌面快捷方式、不假装成功**）；「防误删：加入安全中心白名单」按钮（runas 一次 UAC 执行 `Add-MpPreference -ExclusionPath`）；支持 `--install-to / --shortcut-dir / --report` 自动化 E2E。
 - 发布参数必须带 `RestoreSources`（见第四节）。
 
-## 三、编译产物 / 正式版 / 数据目录（别搞混！）
+## 四、编译产物 / 正式版 / 数据目录（别搞混！）
 - **用户日常在用的正式版：D:\猫影\Windows正式版**
   - 注意：以前叫 D:\桌面\播放器\Windows正式版，用户已把整个文件夹移到 D:\猫影，旧路径已不存在。桌面快捷方式 `D:\桌面\猫影.lnk` 指向这里。
   - 正式版里**绝对不能放 pure_dist.flag**（放了就变成隐藏源的纯净模式），也不要留 `.pdb`，保留里面的 `.prev_*` 历史备份文件和 `_prev_backup`（当前目录含 `.prev_*` 共 249 个文件，其中 `publish_r28` 净发布产物为 246 个文件）。
-  - 当前正式版四件套与 `publish_r46` 一致（2026-12-31 r46 离线核对+同步，LZX 压缩生效（猫影.dll≈2.3:1 / libmpv 2.6:1），无头纯逻辑自检 98/98，无 `pure_dist.flag`、无 `.pdb`，`_prev_backup` / `.prev_*` / `使用说明.txt` 保留，桌面 `猫影.lnk` 目标未变），无头纯逻辑自检 98/98，无 `pure_dist.flag`、无 `.pdb`，`_prev_backup` / `.prev_*` / `使用说明.txt` 保留，桌面 `猫影.lnk` 目标未变）：
-    - `猫影.dll` SHA256 = `E6C9C239F67CC7BB2600118EC6E88ED2C591DF608233456FA379C30B5C3481CB`
-    - `猫影.exe` SHA256 前 16 位 = `00B7E38300509D0E`（完整 `00B7E38300509D0E3A1306EFC9A75E451BBF0408EC81C5B36CBC3717FCDBF531`）
-    - `ui\index.html` 含 `APP_BUILD_REVISION = 46`，SHA256 = `9B476C77405642E78FC5EA715FA32044A56C760970E3686D1A34A4D63C73E8A5`
-    - `ui\player.html` SHA256 前 16 位 = `B56BFCB996A32C4E`（完整 `B56BFCB996A32C4E16E8D64E0ED17584524CB257FD2C589836748F37F9BFF1DF`）
+  - 当前正式版四件套与 `publish_r55` 一致（2027-01-01 r55 同步（含远端断言采纳补丁），进程=0，robocopy 覆盖+LZX 压缩，0 `.pdb`、无 `pure_dist.flag`，`_prev_backup` / `.prev_*` / `使用说明.txt` 保留，桌面 `猫影.lnk` 目标未变；正式版隔离无头自检 128/128）：
+    - `猫影.exe` SHA256 前 16 位 = `0BACB04A6D5B2529`（apphost 多轮未变）
+    - `猫影.dll` SHA256 前 16 位 = `2F7D08F60C0FD253`（r55 含远端断言采纳）
+    - `ui\index.html` 含 `APP_BUILD_REVISION = 55`，SHA256 前 16 位 = `7F860544FEF77295`（r55）
+    - `ui\player.html` SHA256 前 16 位 = `9CD1E6FADC21F9BA`（r51 以来未变）
     - `hostfxr.dll` SHA256 前 16 位 = `EBEAB9F4BBD35A00`
 - **发给朋友的纯净安装包：D:\桌面\猫影安装包.exe**
-  - 当前状态（r37 源码打包）：大小 **206,703,234 字节（约 197.1 MB）**，SHA256 = `78D1815E1602024C49F93DD0F7DA73E5248814AD923A8D9BF7CE8DEAEF8533F8`（本轮 CLI E2E 用 `Start-Process -Wait -PassThru -WindowStyle Hidden`：`--install-to` 自动落子目录「猫影」，装后 248 文件、LZX 实占 124.8MB、无 `.pdb`、含 `pure_dist.flag` 与 `hostfxr.dll`、四件套哈希与 `publish_r37` 一致、装后无头隔离 selftest 88/88；**按新铁律未做安装后启动 GUI 看首启源的真机检查**，纯净模式含 `pure_dist.flag` 时代码走隐藏 `src_pure_builtin_mumao` + 0 Emby 分支，由用户自己首启验收）。
-  - **已发布到 GitHub**：`l-milo/Maoying` Release **r37**（2026-12-30，标题「猫影 r37 - 直链拉速大修与画质探测修复」），资产 `MaoyingSetup.exe`（206703234 B，SHA256 `78D1815E1602024C49F93DD0F7DA73E5248814AD923A8D9BF7CE8DEAEF8533F8`）与 `MaoyingPatch.zip`（786204 B，SHA256 `07D3CF50709A0FE56E0A6DA90610A0E231EECE7F9CE8AD28CA5BF451BDC30E3E`）。patch.json version=37/tag=r37；`/releases/latest` 已指向 r37。r38~r45 攒版本中未发布（r37 两资产 GitHub digest 与本地一致），`gh-proxy.cc` 镜像实测下载补丁 HTTP 200 且 SHA256 与本地完全一致（r35 及更早版本软件内检查更新可直接拉到 r36）。补丁包格式同前（UTF-8 无 BOM、大写 HEX sha256），纯净 payload 当前为 `C:\dev\maoying_pure_payload_r37.zip`（SHA256 `73A16EB0C92563952E3A591A8511ACB14C19E5E9A618DB0766718F2D16CDB4D2`）
+  - 当前为 **r52 版本打包**（2027-01-01 00:40 随 GitHub Release r52 发布，这是最新已发布版本；大小/哈希/E2E 记录见 r52 小节）。r53 起攒版本未重打安装包/补丁包；重打流程照第四节第 4 步与 r52 小节的打包注意事项（payload 条目正斜杠、PowerShell 5.1 逐条写入等）。
   - 制作流程：把本体 publish 产物去掉 `*.pdb`，加上 `pure_dist.flag` 和「给朋友看的使用说明.txt」压成 zip 存为 `C:\dev\maoying_pure_payload.zip` → 重新 publish 安装器 → 把 `C:\dev\MaoYingSetup\bin\publish\猫影安装包.exe` 复制覆盖到 `D:\桌面\猫影安装包.exe`（删掉同名 `.pdb`）。本机已有 r28 专用的 `build-patch.ps1`（如果源码根目录存在）用于生成 `MaoyingPatch.zip` 增量包，发 GitHub Release 前 tag 数字必须大于发布代码里的 `AppUpdater.BuildRevision`。
 - **用户配置/收藏/观看历史目录：C:\Users\王文杰\AppData\Roaming\PlayerShell**
   - `settings.json`（当前用户 4 个源：1 猫源 + 3 Emby；`AutoCheckUpdate=false`；`DmAreaPct` 用户原值 20）、`favorites.json`、`history.json`、`skips.json`（仅用户手动标记过的片头片尾才记录，自动跳片头片尾只认这里的非零记录）、`logs\app_YYYYMMDD.log`、`cache\` 都在这里，**绝不能删**。
   - r27 机翻字幕缓存目录：`%APPDATA%\PlayerShell\cache\mtsub\zh_<SHA256前32位>.vtt`（纯字幕内容哈希命名，翻过一次下次直接命中缓存秒开）。
-- 改代码前备份目录：`C:\dev\backups`（每次改动前先建带时间戳的快照子目录）。近期关键备份：
-  - `20261229_200724-dm-sub-mt-r27`（r27 改前源码 + `formal_pre_r27\` 正式版 r26 改前文件 + 弹幕压测脚本 `test_dm_r27.js` + 离线测试工程 `mt_test` / `http_diag`）
-  - `pre_preview_rmb_r28_20261229_203055`（r28 改前备份）
-  - `20261229_194323-stall-fastupdate-r26`、`20261229_193048-history-resume-nohang-r25`、`20261229_191801-startup-shield-r24`
+- 改代码前备份目录：`C:\dev\backups`（每次改动前先建带时间戳的快照子目录；近期清单见附录 B，历史全量保留）。
 - .NET 8 SDK 位置：`C:\dev\dotnet8\dotnet.exe`（不要用系统默认 `dotnet`：`C:\Program Files\dotnet` 只有 .NET 7，直接双击/直接运行测试 apphost 会报 `-2147450730` 缺运行时；跑测试 dll 时先设 `$env:DOTNET_ROOT='C:\dev\dotnet8'` 再 `& 'C:\dev\dotnet8\dotnet.exe' <测试dll>`）。
 - 效果图、演示页、给用户看的交付文件统一放 `D:\猫影\`（2026-12-30 用户指定「以后都放这里」；不散放 C:\dev）。
-- 当前最新本体发布目录：`C:\dev\PlayerShell\bin\publish_r45`（`publish_r27`～`publish_r44` 仅作历史参考，**不要**覆盖回正式版）。
+- 当前最新本体发布目录：`C:\dev\PlayerShell\bin\publish_r55`（`publish_r44`～`publish_r54` 及更早仅作历史参考，**不要**覆盖回正式版；其中 publish_r48 目录内容实为 r51 时期产物）。
 - 语法检查用的独立 node：`C:\dev\node_tools\node.exe`（v22.23.2，可从 HTML 抽出 `<script>` 后用 `new vm.Script(...)` 做纯语法检查，不启动窗口）。
 
-## 四、标准编译 / 自检 / 交付命令（已按 r35 铁律清理，覆盖旧的 r28 交付规则）
-1. 本体自包含发布（升新版本时同时改 `AppUpdater.cs` 的 `BuildRevision` 和 `ui\index.html` 的 `APP_BUILD_REVISION`；发布目录用当前新版本号如 `publish_r35`）：
+## 五、标准编译 / 自检 / 交付命令（已按 r35 铁律清理，覆盖旧的 r28 交付规则）
+1. 本体自包含发布（升新版本时同时改 `AppUpdater.cs` 的 `BuildRevision` 和 `ui\index.html` 的 `APP_BUILD_REVISION`；发布目录用当前新版本号如 `publish_r55`）：
    `& "C:\dev\dotnet8\dotnet.exe" publish "C:\dev\PlayerShell\PlayerShell.csproj" -c Release -r win-x64 --self-contained true -o "C:\dev\PlayerShell\bin\publish_r35" -p:UseAppHost=true -p:RestoreSources="https://api.nuget.org/v3/index.json" -v:m`
    产物应为 246 个非 `.pdb` 文件，含 `hostfxr.dll`、无 `pure_dist.flag`。两份 HTML 内联 JS 用 `C:\dev\node_tools\node.exe` 抽 `<script>` 做 `new vm.Script(...)` 纯语法检查。
 2. 纯逻辑隔离自检（无界面、在 `Storage.Init()` 前即退出；**严禁**不带隔离环境变量直接运行 `猫影.exe`）：
@@ -85,20 +92,31 @@
    - 纯文件 CLI E2E（**不启动装后的播放器 GUI**）：`Start-Process -FilePath 'C:\dev\MaoyingSetup.exe' -ArgumentList @('--install-to', $临时父目录, '--shortcut-dir', $临时快捷方式目录, '--report', $报告路径) -Wait -PassThru -WindowStyle Hidden`。核对 `ok=true`、自动建「猫影」子目录、248 文件、LZX 生效、有 `pure_dist.flag` 与 `hostfxr.dll`、0 pdb、四件套哈希一致、用第 2 步 `CreateNoWindow` 跑装后无头 selftest 全过、测试快捷方式指向正确且用户桌面快捷方式未变；清理临时目录。
 5. 交付规则（**以本条为准，旧的「不要主动重打安装包或推 GitHub」规则已作废**）：本体改动交付时，只要用户已授权「开工」，默认一并完成 **① 本机正式版（用户猫影在跑则不硬同步并明确说明）② 桌面纯净安装包 `D:\桌面\猫影安装包.exe` ③ `MaoyingPatch.zip` ④ GitHub Release**（tag 如 `r35`，加 `--latest`，资产名 `MaoyingSetup.exe` 与 `MaoyingPatch.zip`，`patch.json` 为 UTF-8 无 BOM，字段 `builtAt/tag/files[{path,sha256大写}]/version`，`version` 与 `tag` 数字与 `BuildRevision` 一致且大于旧版以便软件内更新）。交付后必须核验 `gh api repos/l-milo/Maoying/releases/latest` 指向新 tag、两资产 size 与 digest 与本地一致、`gh-proxy.cc` 镜像下载补丁哈希一致。交付方式直接落盘同步正式目录。**2026-12-30 r37 起用户改节奏：平时改动不自动发 GitHub，攒多个版本等用户明说「出」才发；用户要求前端视觉按 Apple SwiftUI/HIG 规则做（SF 系字族、克制材质、系统语义色、分组列表/分段控件规范）**，不用 `present_files` 发 zip/安装包，也不用旧版实拍预览图冒充新版效果。
 
-## 五、铁律（踩坑总结，务必遵守）
+## 六、铁律（踩坑总结，务必遵守）
 1. **不做真机验证 + 唯一允许运行的程序入口（2026-12-30 r35 用户明确铁律）**：用户原话「以后不要真机验证了，以后我自己验」。**严禁启动测试猫影 GUI、严禁做预览/字幕像素或速度实测、严禁抓图、严禁碰用户鼠标键盘，测试由用户本人真机验收。**唯一允许运行的 `猫影.exe` 调用是纯逻辑 `猫影.exe --selftest <结果.json>`（在 `Storage.Init()` 与 GUI 前即退出），且仍必须配 `PLAYER_SHELL_TEST_DATA_DIR` 临时隔离目录 + `CreateNoWindow=true`（双保险防污染用户真实 `settings.json`）。装后自检同样只跑无头 `--selftest`，绝不启动装后播放器界面。
 2. **工作模式铁律（最高优先级）**：用户没说「开工」之前只讨论方案、不改代码/不做正式实施。先用人话复述目的确认，再出预审方案（目标梳理、可选路线、优缺点、工作量、风险点、待确认疑问）。**「给我修复/解决问题，不是让你给建议」只表示最终必须把问题修好落地，不等于跳过预审或直接获得开工授权**；只有用户明确说「开工」（或当轮明确写「直接改代码/不用方案直接开工」）才可实施。注意：`working-experience` 目录下若有「直接修好交付/不等二次确认」之类的经验文件，只代表「最终交付要修好」，**不能覆盖本条「未说开工不动手」铁律**。沟通用大白话、简洁直接、首行给结论，少用术语黑话（用户多次强调「说人话」）。字幕口径锁定勿改反：「上面中文，下面英文」＝中文顶部、英文底部一上一下分开；「中英都在下面」＝英上中下两条在底部挨着。
 3. **截图与隐私底线（r34 的离屏 WGC 真机验收方案已作废）**：r34 时期用的「移屏外窗口 + 离屏 WGC + CDP 模拟鼠标」真机验收方案**从 r35 起不再使用**（用户嫌麻烦、明确禁止真机验证）。但隐私教训永久保留：**绝不全屏 BitBlt/PrintWindow 抓屏**（会拍到用户前台聊天软件和输入法候选框，r34 踩过坑）、不占用户鼠标键盘、不置顶、不强杀/强关用户的正式版。若用户之后反馈某问题，优先只读看 `%APPDATA%\PlayerShell\logs\` 下 `app_YYYYMMDD.log`（如 `Thumb` 行的 `stage=`）做诊断，不用开软件测。
 4. **多会话并行风险（2026-12-29 20:39 刚发生过并安全化解）**：用户可能同时开两个会话改同一个 `C:\dev\PlayerShell`。每个会话动手改代码或同步正式目录前，**必须先查源码和正式版当前哈希/版本号**，不能拿自己几小时前的备份整体覆盖回去，否则会冲掉别的会话刚写的新功能（本次 r27 与 r28 靠共享源码先后编译避免了冲突，纯属时间顺序凑巧）。同步正式版前先备份正式版当前三件套并确认哈希。
-5. **版本号双处同步与补丁包格式**：`AppUpdater.BuildRevision`（C# 常量，决定能否识别更新）与 `index.html` 的 `APP_BUILD_REVISION`（前端显示用）必须一起升（当前均为 **45**）。往 GitHub 发 Release 时，tag（如 `r35`）里的数字必须大于被升级用户当前的 `BuildRevision`（这样旧版软件内「检查更新」才能拉到补丁）；`patch.json` 里 `version` 与 `tag` 也同步为该数字（r35 为 `35` / `"r35"`）。`C:\dev` 根目录**没有** `build-patch.ps1`（旧脚本不存在），补丁包直接用 PowerShell `[IO.Compression.ZipFile]` 生成：5 个条目 `patch.json`（UTF-8 无 BOM，四件套 `sha256` 用大写 HEX，`files` 数组元素 `path` 用 `猫影.dll` / `ui/index.html` 这种正斜杠相对路径）+ `猫影.dll`、`猫影.exe`、`ui/index.html`、`ui/player.html`；绝不能混入 `.prev_*` 或个人配置。GitHub token 用 `git credential fill` 取并设 `$env:GH_TOKEN`，用完清环境变量，不要在聊天或文档打印 token。
+5. **版本号双处同步与补丁包格式**：`AppUpdater.BuildRevision`（C# 常量，决定能否识别更新）与 `index.html` 的 `APP_BUILD_REVISION`（前端显示用）必须一起升（当前均为 **55**）。往 GitHub 发 Release 时，tag（如 `r35`）里的数字必须大于被升级用户当前的 `BuildRevision`（这样旧版软件内「检查更新」才能拉到补丁）；`patch.json` 里 `version` 与 `tag` 也同步为该数字（r35 为 `35` / `"r35"`）。`C:\dev` 根目录**没有** `build-patch.ps1`（旧脚本不存在），补丁包直接用 PowerShell `[IO.Compression.ZipFile]` 生成：5 个条目 `patch.json`（UTF-8 无 BOM，四件套 `sha256` 用大写 HEX，`files` 数组元素 `path` 用 `猫影.dll` / `ui/index.html` 这种正斜杠相对路径）+ `猫影.dll`、`猫影.exe`、`ui/index.html`、`ui/player.html`；绝不能混入 `.prev_*` 或个人配置。GitHub token 用 `git credential fill` 取并设 `$env:GH_TOKEN`，用完清环境变量，不要在聊天或文档打印 token。
 6. **Clash/系统代理大坑（r27 实测）**：用户系统常驻代理 `127.0.0.1:7897`（`ProxyEnable=1`）。`.NET HttpClient` 默认 `UseProxy=true` 走该代理时，访问必应翻译 `POST https://cn.bing.com/ttranslatev3` 会返回 **HTTP 200 但 0 字节空 body**（而 `curl.exe` 默认不走 Windows 注册表代理所以直连能通，极具迷惑性）；谷歌 `translate.googleapis.com` 和 `api.mymemory.translated.net` 在该网络下均返回 **429**。因此 `SubtitleTranslator.cs` 里 `BingHttp` 和 `SubHttp` 都设了 **`UseProxy = false` 直连**；后续新增翻译或字幕下载网络请求时不要随手改回走系统代理。必应 POST 要直接打 `https://cn.bing.com/ttranslatev3`（打 `www.bing.com` 会 302 跳成 GET）。
 7. **后台测试子进程踩坑**：在 PowerShell 里不要用 `add_OutputDataReceived({ ... })` 异步回调读子进程输出（子线程无 Runspace 会直接让整个 `pwsh` 崩溃，退出码 `0xE0434352`）；改用 `ReadToEndAsync()` + `WaitForExit(ms)` 超时 Kill。另外 C# 控制台测试若未捕获异常，可能只留空文件以 `0xE0434352` 退出且 stderr 为空，测试 `Main` 必须自己包 `try/catch` 并 `Console.WriteLine(ex.ToString())`。
 8. 纯净安装包验收 E2E 标准（已按 r35 改为纯文件 E2E）：核对 payload zip 内含 `pure_dist.flag`、`hostfxr.dll`、0 个 `.pdb`、248 个条目；CLI 安装（`Start-Process -Wait -PassThru -WindowStyle Hidden` 带 `--install-to`/`--shortcut-dir`/`--report`）自动建「猫影」子目录且 `ok=true`，装后四件套哈希与 publish 一致、无头 `--selftest` 全过。**不再启动安装后的播放器 GUI 去查首启 `settings.json`**（纯净性由 `pure_dist.flag` 代码分支保证：只出 1 个隐藏源 `src_pure_builtin_mumao`（Kind=cat, On=true）且 0 个 Emby，首启由用户自验）。
 9. 不要动用户的桌面快捷方式目标（`D:\桌面\猫影.lnk` 保持指向 `D:\猫影\Windows正式版\猫影.exe`）、不要删 `%APPDATA%\PlayerShell`、不要强杀或主动关闭用户正在看的正式版、不要在聊天/文档/Release notes 里泄露用户 Emby 地址/账号/token 或 mpv URL 里的 `api_key`。`storage.json` / `settings.json` 里的私人 Emby 配置也绝不能带进纯净安装包或外发包。
 10. **长期记忆整理与维护规则**：长期记忆只保留 **2 条有效偏好**，不堆版本哈希和单次任务流水：① 全局工作模式铁律（当前 ID `p1_AQDooT1f4RQ`，对应 `mem://preference/p1_AQDooT1f4RQ`，**保持不动**，只有用户明确修改工作规矩时才改）；② 猫影工程与交付铁律（含路径、打包交付规矩、「不做真机验证」铁律、字幕口径和一句话当前版本状态）。注意：`memory revise` 每次会把旧 ID 停用并**生成新 memory_id**（例如本条已从 `p1_AQFBzgyC1Bg` 变成 `p1_AQE3iIe8FC4`），因此**下轮要改记忆前先调用 `memory list` 查当前有效 ID**，引用记忆时正文里填最新 ID 对应的 `mem://preference/<最新ID>`。四件套 SHA256、文件大小、安装包字节数一律不写进记忆正文，统一查本文档与 `C:\dev\PlayerShell\PROJECT_NOTES.md` 最新段。
 
-## 六、当前版本进度（r21 → r36 完整时间线与待办事项）
-当前基线：GitHub latest=**r37**；正式版与源码=**r38 本地版**（含 r37+r38 全部改动，r38 未发布）。下面 r22～r33 段落为历史演进记录（里面提到的当时基线如 r28/r32 仅代表当轮历史状态），当前交接状态以顶部「一句话状态」和本节末尾 **r34、r35** 小节为准：
+## 七、当前基线与已知问题（活页节：每次交付后只更新这一节；路线编号见第一节）
+- **性能基线（r54 前，读 20261231+20270101 两天日志只记数字）**：启动 156 次；真实搜索 3 次 4853/4919/10024ms、首批 67ms；缓存直出 1 次（15min 前完整快照）；探测成功 234（手动 31/自动 203，r53 后耗时中位 2.6s/p90 4.0s）；解析超时失败 107 次；**首帧无图失败 267 次、单次 10.3~17.8s（两天约 49 分钟纯白烧，最大浪费源，留给画质探测专项治理）**；预检秒判 2 次（403/404）；熔断跳过 5 次。r55 后新基线待画质探测专项开工前重测。
+- ✅ 已修勿重做：ProbeHub 同线并发竞态（r51c 原子占位）、标称压过实测（r51b/r51c 口径+断言）、同线单任务、失败分类冷却（r50→r56 升级为四类矩阵：死链/无正片轨 60min、首帧超时 30min、异常 10min）、LineKey 截断与 URL 键丢参（r54）、内存画质缓存 24h 读校验（r54）、无正片轨快速判死+探测 UA 统一 Chrome（r56）、探测推送 450ms 固定窗口（r57，不再被连续结果推迟）、worker 领任务改脏标记缓存序（r57，不再每次全量排序）、探测回填增量重排（r57，只重排受影响站点，奇偶校验断言兜底）、预检并入快速通道（r57，一次请求替代两连击）、**起播复用探测解析（r58：同线同集 3min 内点播直接用探测已解析的地址，省一次 12~30s 猫源解析；有界 240 条+同集/过期双重防呆）**
+- ✅ 播放性能现状盘点（r58，路线④大部分已有着落，勿重做）：主播放绝对优先=播放中后台探测全停（r8 PauseByPlayback，手动除外）；预览预生成节流=hover 任务优先+播放中 5s 单飞+脉冲唤醒（r39/r44）；卡顿看门狗自动重载本身就走新鲜解析（r26/r51，地址过期场景已覆盖）；缓冲参数已到位（cache-secs=120s + demuxer-max-bytes=512MiB，r34/r49 定版）
+- ✅ 已修勿重做（r59 智能选源第一批）：播放反馈账本 PlayFeedback.cs（线路级 7 类样本、12 条窗口、7 天过期、落盘 play_feedback.json 与画质缓存同键口径）、信任分融入 SortCandLines 同画质档（画质铁律不动）、起播/卡顿/完播/退出/救援失败五类挂点进 MpvPlayerForm、智能优选按钮（详情页主按钮旁+播放页换线弹窗头部）
+- ⚠️ 真问题待做：`_urlLocks`/`_speedOnlyTriedUtcTicks`/`_failedAt`（+`_failClass`）无清扫（路线⑥内存治理）；**`RecomputeAndPushCard` 卡片角标声明档可压过实测（核实为真：declSc > bestAnySc 时 Emby 声明 4K 盖过实测 1080P 角标——探测/排序专项时统一到 EffectiveQualityScore 口径）**；**`TtlMemCache` 超限只清过期项无硬上限（核实为真：Set 仅在超限时删过期项，TTL 5/15min 属低危，治理时加「超限强制裁最旧」）**；Emby/JSON 底层请求取消传导（r53 已通猫源，待核 Emby/JSON）；HLS 声明 RESOLUTION 采信口径（r45 拍板保持，仅日志留档，若要改「暂定+校验」需用户重新拍板）
+- 🆕 新能力未开工：播放反馈采集；「智能优选」闭环；站点级搜索缓存细化（有效直用/过期重搜/失败补搜/冷却跳过四态）
+- **GitHub main 已知问题（随下次 push 修复）**：①仓库缺 app.ico——干净 clone 编不过（worktree 实测 CS7064；libmpv/vulkan/runtime 亦未进仓，本地靠未跟踪文件）②main 上的远端合并带 pick 自检回归（本地 r55 已保留特例，推上去即修复）
+- **画质识别率统计口径（r56 定版）**：识别率 = 「有正片轨且测出档位」÷「有正片轨的线路总数」；仅海报/图片轨与纯音频线路单独计数，不掺进分母；「首帧无图」细分为「无正片轨（快速判死，新日志 Probe fail nofilm）」与「有轨但超时（Probe fail pixel）」两类分别统计。探测专项收尾时按此口径读日志对比前后成功率。
+- 交付纪律（每轮相同）：改前备份（源码先快照到 C:\dev\backups，本轮 r56 漏了这步已如实记入其小节）→ 编译 0 错 → 隔离 selftest（基线 130+新增）→ 双 HTML 语法 → 正式版同步（查进程 + **核对同步脚本内源目录再执行**，r56 的教训）→ 更新本节与版本小节；打包发 GitHub 等用户明说「出」。
+
+## 八、版本历史（r21 → r59 按时间顺序；当前状态以顶部为准，待办以第七节为准）
+当前基线：GitHub latest=**r52**；正式版与源码=**r55 本地版**（r54 效率批次一 + r55 精简轮，未打包未发）。下面各版本段落为历史演进记录（里面提到的当时基线如 r37/r38/r45 仅代表当轮历史状态），当前交接状态以文件顶部「当前状态」为准：
 
 - **r22～r24（约 18:30～19:20）：弹幕黑边起排 + 卡顿看门狗/启动黑屏修复（对应备份目录 `20261229_182711-dm-lane-blackbar`、`20261229_184520-stall-thumb-blackfix`、`20261229_185859-startup-s1s2`、`20261229_191801-startup-shield-r24`）**
   - 用户曾反馈「弹幕移到最左边会串位」「弹幕放到播放器正下方（最顶部黑边）」「可以放画面里，不是有调显示区域的吗」。本轮改过弹幕起始位置（注意：r24/r27 期间弹幕起始规则又演进过一次，**最新有效规则见 r27**，不要恢复 18:30 的旧起排公式）。
@@ -346,6 +364,12 @@
 - 未做与风险：**未发 GitHub/安装包/补丁**（攒版本）；C# 零删减（审计证据见上）；删除 CSS 均为历史版本遗留（角标 v1、内嵌播放器、upNext 旧样式），无现行 UI 引用，待用户真机回归确认。
 
 
+### r48/r48e/r48m/r49（2026-12-31，骨架补记——这两轮未及时入档，本节为 2027-01-01 整理时依代码标记与自检断言名重建，细节以代码注释与 PROJECT_NOTES 后续补写为准）
+- **r48l（封面/海报轨防护 + 探测缓存 v2）**：mpv 解码选轨时跳过海报/封面轨（image 标志、图片类编码 mjpeg/png 等、竖版轨），横版正片取最大面积定档（`PickFilmTrack`/`IsImageLikeCodec`/`QualityFromLongSide`）；只有海报轨时不猜档位。probe_cache 版本升 v2 作废历史坏条目（如海报被当正片测成 1080P）。自检：r48l.cover.pick_landscape_film / skip_image_flag_pick_max_area / portrait_only_refused / image_codec_predicate；r48l.emby.width_tier（Emby 定档改宽高双向映射，3840x1600 归 4K 不再按高度塌成 1080P）。
+- **r48m（搜索卡片声明档同分口径）**：卡片「声明档」与实测档同分值口径（r48m.card.declared_scale——当时声明 4K 可胜实测 1080P；该口径后被 r51b 推翻为实测永远压过标称）。
+- **r48e（漏斗波次与队列 rank 成型）**：现役探测队列 rank 规则定型（r4.rank.newfunnel：手动 0 > 自称4K+Emby 全测 1 > 免登 2 > 其他标称 3 > 未标注抽样 4；Emby 全部走第 1 波；搜索卡代表线走第 1 波快车道）。
+- **r49（打包留档）**：D:\猫影 存在 `MaoyingPatch_r49.zip` / `MaoyingSetup_r49.exe`，说明 r49 曾打包；文档未记其内容，如需考证从 zip 内 patch.json 的 files 清单反查。
+
 ### r50（2026-12-31 晚）：画质探测六刀（猫源测不出画质 + 假集数劫持排序）
 - 起因：用户报「猫源老是没测出画质、点测画质没反应、电影被标 5 集的假线路抢第一」。日志实锤：猫源线路探测大量失败（解析超时 4s、非直链拒测、像素 0x0），失败缓存 24h 造成「永远不再测」。
 - 改动（QualityProbe.cs）：
@@ -435,3 +459,134 @@
 - 修复（C# QualityProbe.EffectiveQualityScore + 前端 lineEffectiveScore 镜像）：未实测标称映射 4K 4799 / 2K·原画 4599 / 1080P 2000?（实际 1080P 4399）/ 720P 3999 / 480P 3599——全部低于实测 480P=4800，档内差保留（200/400 间隔）。实测永远 > 标称。
 - 断言：127/127 通过（nominal 改动未破任何现有断言）。
 - 教训（第 4 次锁文件）：本轮 robocopy 又在用户开播放器时跑了（忘查进程），dll 被锁同步失败被哈希核对拦下——**流程铁律：同步第一步永远先查进程**。
+
+### r51c（2027-01-01）：外部 AI 审查采纳修复（竞态/边界/取消/降权/抽样）
+- 背景：用户把源码推上 GitHub（l-milo/Maoying，已公开），另一个 AI 出了审查报告；逐条核实后 3 真 1 半真 1 观察，全部或部分采纳并落地。
+- 修复清单（QualityProbe.cs / AppServices.cs / EmbyHost.cs / MpvPlayerForm.cs）：
+  1. **探测竞态**：worker 领取任务即原子占位 _inFlight（TryAdd），未占到放回 pending（保新 Seq）；占位后走丢弃/暂停分支先释放占位（防永久卡死）——修「取出后才标记」窗口内同线并发双测
+  2. **实测标签边界**：EffectiveQualityScore 实测身份只在标准档标签成立，无效标签回退标称档；保持「实测→超时→标称」顺序（防曾实测线被超时清零）
+  3. **空会话边界**：SortSessionCandidatesAndLines 先判空再取字段；新增 SortSessionCandidatesAndLinesSafeProbe 自检入口
+  4. **解析超时残留**：resolveCts 单独预算（CancelAfter resMs），超时 Cancel；Emby PlayAsync 增加可选 ct 参数并传入内部 SendManagedAsync；Json PlayAsync 是同步直链无需取消
+  5. **_probedByUrl 容量裁剪**：>8000 删前 2000（与 _probedByLine 同策略）
+- 新功能：
+  6. **播放失败反馈闭环**：MpvPlayerForm P2 两连失败 → AppServices.ReportPlaybackLineFailure（按 LineUid 定位）→ ProbeHub.ReportPlaybackFailure 记账（30min 降权 es=0 + _failedAt 10min 冷却）+ 徽章转 timeout(failReason=播放失败) + 重排；重测成功 ClearPlaybackFailure
+  7. **wave D 标称偏低抽样**：SelectFunnelOrder 新增——全场目标档非 4K 时，各站最高标称 < targetTier 的抽 1 条（未实测、非冷却）进 phase 2，封顶 8 条；抓「把真高清标低档」的站
+- 断言：新增 4 条（r51c.real_bad_label_falls_nominal / nominal_below_real_floor / playback_fail_zeroes / null_session_safe），**131/131 通过**；编译 0 错。
+- 正式版同步：dll dc74fd87… 双侧一致（同步前查了进程=空），LZX 2.1:1。
+- 备注：外部 AI 报告第 5 条（_urlLocks 回收）按其建议先观测不动；其 P0 方案多数已是现状（实测>标称口径/三态/耗时打点/补搜），真正新增=迟到结果防覆盖（由竞态修复的串行化保证）+播放失败闭环+wave D。
+
+#### r51c 之后的状态补充（2027-01-01 20:33）
+- **GitHub 源码已公开但落后于本地**：l-milo/Maoying（PUBLIC）main 分支的源码是 r51b 时点（竞态修复/播放失败闭环/wave D 这批 r51c 改动未推）。用户已明示要推源码到 GitHub——下次推：C:\dev\PlayerShell 已是 git 仓库（remote origin，身份 user.name/email= l-milo noreply 已写入仓库本地配置），流程=git add -A && commit && 走代理（HTTP(S)_PROXY=127.0.0.1:7897）push。
+- **待用户真机回归**（r51b+r51c 合并验收）：①《凡人修仙传》排序（实测线路应翻身压过标称4K）②点「测试画质」无反应线 1-2s 出失败徽章（HTTP 预检）③emby 线路播放（浏览器 UA）④添加源选字滑动不再退出（swipe 禁用）⑤播放卡死的线 30min 内自动掉队（播放失败闭环）
+- **外部 AI 协作约定**：另一 AI（手机端，读 GitHub）出审查报告→本会话逐条核实→真 bug 采纳+补漏→自检+同步。其 P0 方案与现状重复的条目已对齐过，勿重复实施。
+- 桌面留存：maoying_src_r51b.zip / .tar.gz（旧版快照）、核心源码.txt / 其余源码1-2.txt（手机端转发用）；均为 r51b 时点，非当前最新。
+- **r51c 已推 GitHub**（2027-01-01 20:35，commit 3b1deac）：.gitignore 新增（排除 docs/bin/obj/runtime/publish_r48 等），只含 25 .cs + csproj + ui×2 + app.manifest + AI交接说明.md。GitHub 与本地源码现同步。
+
+### r54（2027-01-01 晚）：「100倍效率方案」批次一——排序真实组合口径 + 缓存身份修复 + 内存缓存 24h 校验
+> **当前最新版本 = r54（本节，本地版+正式版已同步；未打包未发 GitHub，git 未提交，等用户明说）。**
+- 背景与授权：用户把一份「猫影代码效率提高 100 倍」方案交给本会话实施（方案基于上一版写就）。逐条对照 r53 源码核对：方案 11 条事实问题里 4 条已被 r48~r53 修掉（同线原子领取/失败分类冷却/大部分容器有界/熔断与按站补搜），7 条仍成立。用户 2027-01-01 20:41 说「开工」，只做第一批（性能基线、排序正确性、缓存身份修复 + 方案第一节点名的内存缓存 24h 校验）；后续批次每批单独预审。
+- **性能基线表已移至第七节（活页节统一维护）**。
+- 改动清单：
+  1. **排序真实组合（AppServices.SortSessionCandidatesAndLines + ui candSortKeyOf/candKeyCmp 镜像）**：候选站排序键从「maxEp 与 maxQ 各自取最大（可来自不同线路）」改为**代表线路组合**——代表线路=该站线路排序后的第一条（集数优先口径不变），排序键=（代表线路集数, 代表线路画质, 全站总集数, id）；电影口径不变（代表线=画质最高线）。修「A 站 100集720P + 5集4K 被拼成假 100集4K」压过 B 站真 100集1080P 的老问题。删除前端 candMaxEp/candMaxQEff 死函数（已无他用）。
+  2. **缓存身份（QualityProbe.cs）**：LineKey 去掉 PlayId 前 160 字符截断（长尾视频不再共用键）；UrlCacheKey 深路径共享键补「稳定业务参数摘要」——签名/过期类参数（sign/token/t/st/exp/wsSecret 等 19 个，VolatileUrlQueryKeys 白名单外全部纳入）摘要进键，只轮换签名的同一视频仍共享键，不同 id 的两个视频绝不共用；浅短路径仍退回完整 URL。**ProbeCacheVersion 2→3，旧画质缓存全部作废，升级后首刷会重测一轮（预期行为）**。
+  3. **内存画质缓存读取补 24h 校验（TryGetProbedVal）**：统一走 IsFreshStandardCacheEntry（24h 上限+未来时间戳防伪）；_probedUtcTicks 从「仅裁剪用」变成读路径强校验；无时间戳条目一律视为无效（fail-closed 重测）。写路径核对：磁盘载入/RememberProbed/SpeedOnly 更新三处时间戳齐全。
+  4. 版本号：AppUpdater.BuildRevision 与 index.html APP_BUILD_REVISION 双处 53→**54**。
+- 验证：编译 0 错 0 警；publish_r54 247 文件（含根 pdb，正式目录不含）；**隔离无头 selftest 136/136（publish 与正式版各跑一次；首轮 135/1 抓出测试夹具 bug——UnifiedItem.Kind 默认 movie 导致自检会话走了电影口径，补 Kind="series" 后全过）**；双 HTML vm.Script 0 异常（本轮曾误删 detailIsMovie 函数头，读回核对后当场修复，语法检查兜住）。
+- 交付：正式版已同步 r54（同步时进程=0；robocopy /E /XF *.pdb 不删 _prev_backup；LZX 压缩；四件套哈希核对 formal==publish：exe `0BACB04A6D5B2529` / dll `0FD2C4C0750A1D59` / index.html `676F1EE42D801307` / player.html `9CD1E6FADC21F9BA` 未变；无 pure_dist.flag；桌面快捷方式目标未变）。
+- 备份：源码改前 `C:\dev\backups\pre_r54_repcombo_cacheid_20270101_204129`（6 文件+SHA256SUMS.txt）；正式版 r53 四件套 `C:\dev\backups\pre_r54_formal_sync_20270101_204425`（备份先校验后复制，吸取 r52/r53 教训）。
+- **行为变更（待用户真机验收）**：①详情页候选站排序结果会变（真实组合口径，站卡排名按各自代表线路说话）②升级后首刷画质角标全部重测（旧缓存键作废，一次性成本）。
+- 未做/下一批：完整待办索引已归拢到第七节（活页节），本节不再重复维护；每批开工前单独预审。
+- git/GitHub：源码改动未提交未推送（改动文件：QualityProbe.cs / AppServices.cs / AppRules.cs / AppUpdater.cs / ui/index.html / 本文档）；打包发 GitHub 按攒版本规矩等用户明说「出」。
+
+### r55（2027-01-01 晚）：精简轮第一批——退役旧代探测策略（外部 AI 评估采纳，用户拍板「按他的来砍」）
+> **当前最新版本 = r55（本节，本地版+正式版已同步；未打包未发 GitHub，git 未提交）。**
+- 范围口径：只动「必要性高、风险低」的废弃残留；10~15% 合并档随批次二/三顺带做；不做 50% 级重写（原则见文末「精简与重构原则」小节）。
+- **删除（全仓 grep 核实业务零调用，非凭名删）**：`SelectAutoProbeIndices` / `SelectStage2TopNominalIndices` / `SelectStage3NormalUnlabeledIndices`（QualityProbe.cs，-84 行）；随死的 9 条自检断言（r3.select.*×3、r5.stage3.*×3、r6.stage3.bluray×1、r7.stage2.*×2，AppRules -50 行）。现役 `SelectFunnelOrder` / `SelectSpreadUnlabeledIndices` 及其断言全保留；r5.queue.labeled_before_normal_unl（测现役 GetProbeQueueRank）保留；删函数处各留一行注释说明断言退役去向。
+- 验证：编译 0 错 0 警；publish_r55 文件清单与 publish_r54 逐一比对一致；**隔离无头 selftest 127/127**（136 - 9 条死函数专属断言；publish 与正式版各跑一次，现役规则覆盖不丢）；双 HTML vm.Script 0 异常。
+- **远端合并采纳（同日补记）**：FreeMilk 分支（基于 r51b 旧快照）已由用户并进 GitHub main（ff6b91b）。逐块核对后只采纳其新增断言一条——本地以 r55.score.invalid_real_falls_back_to_nominal 收入（空标签/608P 非标实测标签回退标称档；现行为本就满足，纯加固），selftest 基线 127→**128**。其余三块不采纳：maxQ 按最大集数门控（与本地 r54 代表线路组合同目标，本地版多播放失败降权+双侧断言）、QualityScore×10-1 特例删除（会使 pick.quality_first_speed_then 自检回归——fixture 全靠该特例，且该特例生产路径不可达属保守语义）、nl 写法简化（与 r51c 等价无收益）。**main 当前已知问题两件已列入第七节待办**（缺 app.ico 干净 clone 编不过、pick 自检回归；随下次 push 修复，发现过程详见本节上文记录）。
+- 版本号 54→55 双处。正式版已同步（进程=0；robocopy+LZX；四件套：exe `0BACB04A6D5B2529` 未变 / dll `E28DE81C067FFC03` / index `7F860544FEF77295` / player `9CD1E6FADC21F9BA` 未变；0 pdb、无 flag、桌面快捷方式未动）。
+- 备份：源码改前 `C:\dev\backups\pre_r55_slim_20270101_204811`；正式版 r54 四件套 `C:\dev\backups\pre_r55_formal_sync_20270101_204859`。
+- 行数：QualityProbe 2607→2523、AppRules 1313→1263（合计 -134 行，全仓约 0.5%，属清理档；10~15% 合并档在批次二/三兑现）。
+- git/GitHub：未提交未推送，攒版本等「出」。
+
+### r56（2027-01-01 晚）：画质探测专项第一批——无正片轨快速判死 + 失败分类冷却矩阵 + 探测 UA 统一
+> **当前最新版本 = r56（本节，本地版+正式版已同步；未打包未发 GitHub，git 未提交）。**
+- 背景与授权：按第一节产品路线②「画质探测专项」执行第一批（用户 2027-01-01 21:05 说「开工」）；预审范围=四件，声明档（HLS RESOLUTION 采信口径，r45 拍板过的行为）本轮明确不动，只在日志留档。
+- 改动清单（QualityProbe.cs）：
+  1. **无正片轨快速判死**：mpv 等帧循环内新增两道一次性检查——4s 时轨已解析且全部视频轨都是海报/图片类（image/albumart 标志或图片编码）→ 立即判死；7s 时仍无任何视频轨（纯音频流）→ 判死。竖屏真视频（短剧）不受影响（按编码判定，不按方向）。ProbePixelsAsync 返回值加 noFilm 位；命中跳过手动 15s 重试（海报流重测无意义）。新日志行 `Probe fail nofilm`。
+  2. **失败分类冷却矩阵**：线级冷却从一刀切 10 分钟改为按类——死链（源拒发 HTTP）/无正片轨=60min，首帧超时=30min，解析/中断/异常=10min（`_failClass` 类账 + `RecordFail` 统一记账 + `ClassifyFailReason`/`FailCooldownTicksFor` 纯函数）。手动点测始终放行（既有 force 通道不变）。站点级熔断（SiteBreaker）不受影响。
+  3. **探测 UA 统一**：新增 `QualityProbe.ChromeUa` 常量；探测 mpv 池化实例原先用空 UA（池清理后未设回），UA 过滤站点会出现「Chrome UA 预检通过、mpv 解码被拒」的可播测不出；现在预检/快车道/mpv 三段与播放端默认同为 Chrome/126，线路自带 UA 头仍优先。
+- 验证：编译 0 错 0 警；publish_r56 247 文件；**隔离无头 selftest 130/130**（128+2：r56.cooldown.matrix 分类矩阵断言、r56.cooldown.dict_path 记账路径钩子；publish 与正式版各跑一次）；双 HTML vm.Script 0 异常。
+- 正式版同步：四件套 exe `0BACB04A6D5B2529`（未变）/ dll `5B7962745D0F6BBC` / index `384D238FE0C058AB`（APP_BUILD_REVISION=56）/ player `9CD1E6FADC21F9BA`（未变）；LZX、0 pdb、无 flag、快捷方式未动。
+- ⚠️ **本轮事故与自纠（如实记）**：第一次同步复用脚本时替换路径笔误（对 r54 版脚本替换了不存在的 r55 关键字，实际源目录仍是 publish_r54），把 r54 产物误同步进正式版约 1 分钟；随后用正确脚本重新同步并复验（正式版自检 130/130 确认为 r56）。教训印证铁律 4：同步脚本必须先核对脚本内源目录再执行。`pre_r56_formal_sync_20270101_210701` 备份里是那次误同步的 r54 四件套。
+- 备份：源码改前快照本轮缺失（直接在 r55 已交付态上修改；回滚路径=按本节清单逆向撤销。下轮起恢复「改前先备份」固定动作）。
+- 待用户真机验收：刷几部片对比角标出速度与准确率；看日志里 `Probe fail nofilm` / `Probe fail pixel` 比例变化；专项收尾时按第七节口径统计识别率。
+- git/GitHub：未提交未推送，攒版本等「出」。
+
+### r57（2027-01-01 晚）：核心效率专项第一批——固定窗口推送 + 预检合并 + 领取缓存序 + 增量重排
+> **当前最新版本 = r57（本节，本地版+正式版已同步；未打包未发 GitHub，git 未提交）。**
+- 背景与授权：产品路线③「核心效率专项」第一批（用户 21:08 说「继续开工」）。四件全部围绕「同一件事不做第二遍」。
+- 改动清单：
+  1. **探测推送 450ms 固定窗口（QualityProbe.EnqueueResult）**：原先每来一条结果就 Change(450) 重置——结果连续回填时推送被无限推迟；改为只在「没有已排定的刷新」时排定 450ms 窗口，已排定的刷新准点触发并带走队列里全部结果。前端拿批的节奏从「跟着最慢结果走」变成「最多 450ms 一批」。
+  2. **worker 领取不再每次全量排序（ProbeHub）**：排序比较器的全部输入（rank 输入/SlowSite/Priority/NomScore/Seq）都是提交时定死的 → 序只在「加入/重排」时变化。新增脏标记 + 排序快照缓存：Submit/RequeuePending 置脏，worker 从冻结快照按头序原子领取（r51c 的 _inFlight 原子占位与放回保序逻辑原样保留）；排序成本从「每次领取 O(n log n)」降到「每次入队 mutation 一次」。
+  3. **预检并入快速通道（RunOne）**：ProbeRealQualityFastAsync/ProbeFastCoreAsync 返回值带首响应 HTTP 状态——非 2xx（>=400）当场按死链记账（失败分类 Death，60min 冷却），同一次请求既试解析又当预检，替代原 r51b 独立 Range 0-0 预检；传输异常仍不误杀（原规则不变）；日志行沿用 `Probe precheck HTTP` 前缀保证与历史日志口径可比。独立 PrecheckHttpAsync 与其 HttpClient 随之退役删除（全仓唯一调用点已并入）。
+  4. **探测回填增量重排（AppServices）**：SortSessionCandidatesAndLines 拆出 ComputeCandidateKey/ApplyCandidateOrder 共享件；新增 ResortSessionAfterProbe(session, 受影响站点集)——只有本批碰到的站点重排自己线路并刷新键，其余站点直接用缓存键；探测不改集数 → 共识稳定。接入点：探测批量回填（收 touchedCands 集合，含 SpeedOnly 更新）、单线手测回填、强制重测目标站；全量路径保留在会话构建/漏斗/详情视图等场景并负责刷新全部键缓存。DetailCandidate 增加 R57KeyCache/R57KeyDirty。
+- 验证：编译 0 错 0 警；publish_r57 247 文件；**隔离无头 selftest 131/130+1 全过**（新增 r57.incremental_parity：同数据下增量重排与全量重排的站序+站内线路序逐位一致；既有 r17.force 排序断言继续兜住领取序语义）；双 HTML vm.Script 0 异常。
+- 正式版同步：执行前先打印核对脚本内源目录（r56 事故教训落实）；四件套 exe `0BACB04A6D5B2529`（未变）/ dll `4387CA48F20025D5` / index `50DE6F1F87453633`（=57）/ player 未变；LZX、0 pdb、无 flag；正式版自检 131/131。
+- 备份：源码改前 `C:\dev\backups\pre_r57_eff_20270101_210850`（6 文件+SHA256SUMS）；正式版改前 `pre_r57_formal_sync_20270101_211059`。
+- 待用户真机验收：①详情页探测结果陆续到达时界面不再「跳票」（推送节奏稳定 ≤450ms 一批）②探测死链 1-2s 出徽章（合并预检路径）③多站探测时排序变化与之前一致（增量路径有 parity 断言兜底，真机复核观感）④效率数字：下轮读日志对比 `Probe ok/fail` 的 ms 分布与搜索/详情打开耗时。
+- git/GitHub：未提交未推送，攒版本等「出」。
+
+### r58（2027-01-01 晚）：播放性能专项第一批——起播复用探测解析（同线同集 3 分钟）
+- 背景与授权：产品路线④「播放性能专项」第一批（用户 21:22 说「继续」）。先盘点后动手：路线④的六个场景（首播/续播/拖动/切线/切集/长播）大部分已被 r25~r49 覆盖（盘点结论记入第七节✅段），本轮只动真正缺的一件。
+- **改动：起播复用探测解析结果（QualityProbe.ProbeHub + AppServices.ResolveEpisodeAsync）**
+  - 探测本来就先解析播放地址（猫源 PlaySiteAsync forProbe / Json / Emby，预算 12s/5s/15s）——用户点播放时这条线往往几秒前刚被探测解析过；新增 `PlayResolveCache`（按 LineKey 存 ResolvedPlay+PlayId+时间戳，有界 240 条裁最旧 60，TTL 180 秒）
+  - ResolveEpisodeAsync 在原解析前查缓存：**同线同集（PlayId 完全一致）且未过期 → 直接复用，起播省掉一次完整猫源解析（12~30s）**；不同集/过期/无缓存 → 走原解析路径，行为不变
+  - 探测每次成功解析都刷新缓存（探测越活跃、起播越快）；防一次性地址误伤：TTL 短+同集强校验，过期后自动走新鲜解析
+  - 日志：命中打 `Play resolve cache hit key=…`（只记键不记片名）
+- 现状盘点（✅已覆盖，见第七节）：主播放绝对优先、预览预生成节流、卡顿自动重载带新鲜解析、缓冲参数 120s/512MiB——均已有着落
+- 验证：编译 0 错 0 警；publish_r58 247 文件；**隔离无头 selftest 132/132**（新增 r58.playresolve.reuse_guard：同集可复用/跨集拒绝/过期拒绝；publish 与正式版各一次）；双 HTML vm.Script 0 异常
+- 正式版同步：脚本源目录先核对后执行；四件套 exe `0BACB04A6D5B2529`（未变）/ dll `0D00D00D64D7C424` / index `1EC6B8857AFFF18E`（=58）/ player 未变；正式版自检 132/132
+- 备份：正式版改前 `pre_r58_formal_sync_20270101_212308`（源码改前快照沿用 r57 轮 pre_r57_eff_20270101_210850 之后的增量，本轮改动集中在 QualityProbe/AppRules/AppServices/两处版本号，可按本节清单逆向）
+- 待用户真机验收：①详情页开着等角标出来后点播放——起播应明显变快（日志出现 cache hit）②换集播放走正常解析不受影响③长时间播放无异常
+- git/GitHub：未提交未推送，攒版本等「出」。
+
+### r59（2027-01-01 晚）：智能选源第一批——播放反馈账本+信任分排序+智能优选按钮
+> **当前最新版本 = r59（本节，本地版+正式版已同步；未打包未发 GitHub，git 未提交）。**
+- 背景与授权：路线⑤「智能选源」北极星功能第一批。预审三决策点用户拍板「推荐，开工」：中途退出三档口径（<5min 轻负 / 5min~九成 中性 / 完播正样本）、按钮一期就上、反馈键与画质缓存同口径（无片名无地址）。
+- **改动 1：播放反馈账本（新文件 PlayFeedback.cs，~200 行）**
+  - 线路级（ProbeKey=站点|线路|集摘要，与画质缓存同键）记录 7 类样本：完播+36 / 长看(≥5min)+16 / 短看(<5min)-12 / 卡顿重连-20 / 救援失败-40 / 起播≥20s-8 / 起播≤8s+8
+  - 每线保留最近 12 条样本、7 天滑动窗口；信任分=50+样本均值（clamp 0~100），**样本<2 条一律中性 -1（排序按 50 处理）**——防冷启动噪声与单次误伤
+  - 落盘 play_feedback.json（v1，脏标记+4s 延迟合并写，与 probe_cache 同模式），重启不丢账；键与值均为摘要数字，隐私红线内
+- **改动 2：信任分融入线路排序（AppServices.SortCandLines）**
+  - 排序键变为：集数 → 画质 → **信任分（新增）** → 速度 → 稳定序；画质档之间的先后完全不变（画质铁律），信任只在同画质档内决定谁更靠谱
+  - r51c 播放失败 30min 硬降权保持原位不动；候选代表线取排序后第一线，repQ 同档不变 → r57 键缓存口径天然兼容（parity 断言继续护航）
+- **改动 3：播放事件挂点（MpvPlayerForm，6 处）**
+  - 首帧出画（_firstFrameLogged 处）→ 起播耗时样本（≤8s/≥20s 两端记账，中间档不记）
+  - EOF（任意路径含跳片尾到尾）→ 完播正样本；换线/换集/关播放器 → 按已看时长收尾（短看/长看）
+  - 看门狗触发 → 卡顿样本（记给卡住的线）；救援失败 → 重负样本；卡顿自动重载（fromAutoStall）不结段不重复记起播
+- **改动 4：智能优选按钮（北极星显性入口）**
+  - 详情页主播放按钮旁「⚡ 智能优选」：忽略历史站点偏好，直接播综合排序第一站第一线（带历史集数与续播秒数）；播放页换线弹窗头部「⚡ 优选」：一键切到当前站排序第一线（已在则提示）
+  - 纯组合现有通道（openPlayer/playEp），Bridge 零改动；无反馈数据时按钮=探测最优线，开箱即有用，随播放积累越来越准
+- 验证：编译 0 错 0 警；publish_r59；**隔离无头 selftest 136/136**（新增 r59.trust.sample/order/persist/coldstart 四条：样本统计与窗口过期、同档信任优先+跨档画质铁律、落盘往返一致、冷启动中性；publish 与正式版各一次）；双 HTML vm.Script 0 异常
+- 正式版同步：查进程（未运行）→ 脚本源目录核对 → 备份 `pre_r59_formal_sync_20270101_213647`；四件套 exe `0BACB04A6D5B2529`（未变）/ dll `B8FE608C6688F737` / index `D4F18AD0BE4FA080`（=59）/ player `733122656C27398C`；正式版自检 136/136
+- 待用户真机验收：①正常看几集后（完播/退出混合）重进详情页看线路顺序是否把靠谱的线排前②详情页点「⚡ 智能优选」应直接起播第一站第一线③播放页换线弹窗点「⚡ 优选」应切到第一线④数据目录出现 play_feedback.json 且播放后增长
+- git/GitHub：未提交未推送，攒版本等「出」。
+
+## 附录 A 精简与重构原则（2027-01-01 采纳外部 AI 评估，用户拍板记入；已同步写入 W 全局规则第 9 条）
+- 结论：**不做单独的大规模砍代码行动，精简跟随优化批次走**——每优化一个模块，顺带清理该模块历史包袱、合并重复实现、统一业务规则、补回归断言（r54 已按此办理：顺带删了 candMaxEp/candMaxQEff 死函数）。
+- 目标口径：合并重复实现 10%~15% 行数；纯清理残留 3%~5%；20%~30% 结构重构谨慎评估；**不做 50% 级重写**。自检/测试代码不砍；历史兼容与异常兜底非必要不动。
+- 目标优先级：可测目标（少重复计算/请求/无效排序/无效刷新/缓存有界）优先于行数指标，用日志数字验收。
+- **已核实热点（r54 时点实测，批次二/三动手处；数字为当时行号）**：
+  - 线路排序三套规则并存：SortCandLines（详情行序，集数优先）与 PickBestLineIndex（默认播放线：第1集可用→集数→全集→画质→网速）口径不同，前端另有 lineSortCmp/lineKeyCmp 镜像——批次二动排序时统一；
+  - 探测漏斗多代叠层：SelectAutoProbeIndices（QualityProbe.cs:539，**业务代码零调用、仅自检引用**）、SelectStage2TopNominalIndices（:594，同上）、SelectStage3NormalUnlabeledIndices（:666，同上）、SelectSpreadUnlabeledIndices（:633，仍被内部调用，存活）、SelectFunnelOrder（:433，现役漏斗，AppServices.cs:2314 调用）——**退役前先核对自检断言归属，不能凭名删**；
+  - 候选排序 C#/JS 双份镜像（r54 已对齐口径）——改动必须双侧同步+双侧断言；
+  - 超时/预算数字散布多处（预检4s/快车道4s/解析12s/慢站5s/手动15s/首帧10s/测速32s 总窗）——批次三集中成单一预算表。
+- 数据勘误：外部 AI 引用行数 AppServices 3,881 / QualityProbe 2,503 为 r51b 时点快照；r54 时点实测 3,944 / 2,607。「r47 清扫只减 63 行」未逐字核实（交接文档只记 r47 为瘦身轮，属推测）。
+
+## 附录 B 备份索引（近期；全量历史都在 C:\dev\backups）
+- `pre_doc_restructure_20270101_210111`（文档重构前交接文档两份副本）
+- `pre_r56_formal_sync_20270101_210701`（内含一次误同步的 r54 四件套，见 r56 小节事故记录）
+- `pre_r55_slim_20270101_204811`（r55 砍码前源码）+ `pre_r55_formal_sync_20270101_204859` / `pre_r55_formal_sync_20270101_205555`（正式版 r54 四件套 / r55 首次同步前四件套）
+- `pre_r54_repcombo_cacheid_20270101_204129`（r54 改前源码 6 文件）+ `pre_r54_formal_sync_20270101_204425`（正式版 r53 四件套）
+- `pre_r53_perf_20270101_005031` / `pre_r53_formal_sync_20270101_010617` / `pre_r52_security_20261231_235009`（r53、r52 改前快照，详见各版本小节）

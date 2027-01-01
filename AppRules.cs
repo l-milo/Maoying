@@ -662,12 +662,7 @@ namespace PlayerShell
             Check("r3.nom.flag_not_masked", QualityProbe.InferNominalQuality("自建4K", "", new List<RawEp> { new RawEp { Name = "第01集", PlayId = "http://a/01.m3u8" } }).label == "4K", "分集无清晰度字不得盖过线路名4K");
             Check("r3.nom.bluray_chaoqing_1080", QualityProbe.InferNominalQuality("B蓝光", "蓝光", new List<RawEp>()).score == 1080 && QualityProbe.InferNominalQuality("B蓝光", "蓝光", new List<RawEp>()).label == "1080P" && QualityProbe.InferNominalQuality("超清", "超清", new List<RawEp>()).score == 1080 && QualityProbe.InferNominalQuality("超清", "超清", new List<RawEp>()).label == "1080P" && QualityProbe.InferNominalQuality("纯未标线", "", new List<RawEp>()).score == 0, "蓝光/超清 归1080P(1K)标称档不再算未标，真未标线仍为0分");
 
-            var sel1 = QualityProbe.SelectAutoProbeIndices(new List<(string, int)> { ("4K", 4000), ("1080P", 1080), ("720P", 720), ("", 0) });
-            Check("r3.select.max_plus_unlabeled", sel1.Count == 2 && sel1.Contains(0) && sel1.Contains(3) && !sel1.Contains(1) && !sel1.Contains(2), "有4K时只测4K+未标，绝不测标1080P/720P");
-            var sel2 = QualityProbe.SelectAutoProbeIndices(new List<(string, int)> { ("1080P", 1080), ("720P", 720), ("", 0) });
-            Check("r3.select.no4k_uses1080", sel2.Count == 2 && sel2.Contains(0) && sel2.Contains(2) && !sel2.Contains(1), "最高仅1080P时测1080P+未标，不测720P");
-            var sel3 = QualityProbe.SelectAutoProbeIndices(new List<(string, int)> { ("原画", QualityProbe.QualityScoreOf("原画")), ("1080P", QualityProbe.QualityScoreOf("1080P")) });
-            Check("r3.select.yuanhua_top", sel3.Count == 1 && sel3[0] == 0 && QualityProbe.QualityScoreOf("原画") == QualityProbe.QualityScoreOf("2K"), "原画按2K档(2000)仍高于1080P，归最高档");
+            // r55: 原 r3.select.* 三条断言随旧代 SelectAutoProbeIndices 退役（业务零调用）；现役漏斗规则由 r4.rank.* / r41.funnel.* 覆盖
 
             Check("r3.cache.std_only", !QualityProbe.IsStandardProbedLabel("608P") && QualityProbe.IsStandardProbedLabel("720P") && !QualityProbe.IsFreshStandardCacheEntry("608P", DateTime.UtcNow.Ticks, DateTime.UtcNow.Ticks) && QualityProbe.IsFreshStandardCacheEntry("4K", DateTime.UtcNow.Ticks, DateTime.UtcNow.Ticks), "608P 非标缓存作废，标准分辨率24h内有效");
 
@@ -676,6 +671,29 @@ namespace PlayerShell
             int qDown720 = QualityProbe.EffectiveQualityScore(true, "720P", "4K", "downgraded");
             int qReal1080 = QualityProbe.EffectiveQualityScore(true, "1080P", "720P", "probed");
             Check("r3.score.real_beats_fake", qDown720 < qReal1080 && qFail4K < qReal480, "虚标4K实测720P必须排在真1080P后；测失败标称4K排在真480P后");
+            // r55 采纳远端 FreeMilk 合并的断言（远端原编号 r54.score.*，本地改随 r55 防撞号）：非标准/空实测标签必须回退标称档
+            int qInvalidReal = QualityProbe.EffectiveQualityScore(true, "", "4K", "probed");
+            int qInvalidRealBadLabel = QualityProbe.EffectiveQualityScore(true, "608P", "2K", "probed");
+            Check("r55.score.invalid_real_falls_back_to_nominal", qInvalidReal == 4799 && qInvalidRealBadLabel == 4599 && qReal480 > qInvalidReal, "无效实测标签回退到标称分，且任何有效实测分都高于标称分");
+
+            // r56: failure-class cooldown matrix (dead link/poster-only 60min, first-frame timeout 30min, error 10min)
+            Check("r56.cooldown.matrix",
+                QualityProbe.ProbeHub.ClassifyFailReason("源拒发 HTTP 403") == QualityProbe.ProbeHub.FailClsDeath
+                && QualityProbe.ProbeHub.ClassifyFailReason("无正片轨（仅海报/图片轨或无视频轨）") == QualityProbe.ProbeHub.FailClsDeath
+                && QualityProbe.ProbeHub.ClassifyFailReason("首帧超时（源可能需要会员令牌）") == QualityProbe.ProbeHub.FailClsTimeout
+                && QualityProbe.ProbeHub.ClassifyFailReason("探测异常") == QualityProbe.ProbeHub.FailClsError
+                && QualityProbe.ProbeHub.ClassifyFailReason("播放地址解析超时/返回空") == QualityProbe.ProbeHub.FailClsError
+                && QualityProbe.ProbeHub.FailCooldownTicksFor(QualityProbe.ProbeHub.FailClsDeath) == 3600L * 10000000L
+                && QualityProbe.ProbeHub.FailCooldownTicksFor(QualityProbe.ProbeHub.FailClsTimeout) == 1800L * 10000000L
+                && QualityProbe.ProbeHub.FailCooldownTicksFor(QualityProbe.ProbeHub.FailClsError) == 600L * 10000000L,
+                "失败分类冷却矩阵：死链/无正片轨 60min、首帧超时 30min、解析/异常/中断 10min");
+            Check("r56.cooldown.dict_path", QualityProbe.ProbeHub.CooldownMatrixSelfProbe(), "冷却记账按类生效：Death 类 30 分钟仍在冷却、61 分钟解除；Error 类 11 分钟已过期");
+            Check("r57.incremental_parity", AppServices.IncrementalResortParitySelfProbe(), "增量重排与全量重排结果完全一致（站序+站内线路序）——探测回填只省工不变形");
+            Check("r58.playresolve.reuse_guard", QualityProbe.ProbeHub.PlayResolveCacheSelfProbe(), "起播复用探测解析：同集 3 分钟内可复用，不同集与过期一律重新解析");
+            Check("r59.trust.sample", PlayFeedbackTrustSampleSelfProbe(), "播放反馈账本：样本<2 中性、混合样本打分正确、12 条窗口淘汰、7 天过期失效");
+            Check("r59.trust.order", PlayFeedbackTrustOrderSelfProbe(), "信任分融入排序：同画质档内信任优先（压过速度），跨画质档画质铁律不被推翻");
+            Check("r59.trust.persist", PlayFeedbackTrustPersistSelfProbe(), "反馈账本落盘往返：DumpJson→LoadJson 后信任分一致，重启不丢账");
+            Check("r59.trust.coldstart", PlayFeedbackColdStartSelfProbe(), "冷启动中性：0/1 条样本不奖不罚，无反馈时排序行为与 r58 完全一致");
 
             int rkManual = QualityProbe.GetProbeQueueRank("480P", 9999, true, false);
             int rkEmbyUnl = QualityProbe.GetProbeQueueRank("", 1000, false, true);
@@ -914,51 +932,7 @@ namespace PlayerShell
                 Check("r21.src.nonpure_purge_builtin_pure", r21Clean.Count == 2 && r21Clean.All(x => x.Id != "src_pure_builtin_mumao") && r21Pure.Count == 3 && r21In.Count == 3, "非纯净正式版自动剔除分发专用内置源src_pure_builtin_mumao保留用户原源，纯净模式不受影响");
             }
 
-            // r5 stage-3 normal unlabeled allocator: real-4K sites skipped, non-4K sites spread 12 pool / max 2 per site
-            {
-                var s3Noms = new List<(string, int)> { ("",0),("",0),("",0), ("",0),("",0), ("",0),("",0),("",0) };
-                var s3Grp = new List<int> { 0,0,0, 1,1, 2,2,2 };
-                var s3Real = new List<bool> { true,true,true, false,false, false,false,false };
-                var s3Sel = QualityProbe.SelectStage3NormalUnlabeledIndices(s3Real, s3Grp, s3Noms, 12, 2);
-                Check("r5.stage3.real4k_site_skipped", !s3Sel.Any(i => s3Real[i]) && s3Sel.Count == 4, "已有实测真4K的站普通未标配额0；剩余2个未4K站各最多2条共4条");
-
-                var s3ManyGrp = new List<int>(); var s3ManyNoms = new List<(string, int)>(); var s3False = new List<bool>();
-                for (int g = 0; g < 20; g++) for (int k = 0; k < 3; k++) { s3ManyGrp.Add(g); s3ManyNoms.Add(("", 0)); s3False.Add(false); }
-                var s3Many = QualityProbe.SelectStage3NormalUnlabeledIndices(s3False, s3ManyGrp, s3ManyNoms, 12, 2);
-                Check("r5.stage3.twenty_sites_12_distinct", s3Many.Count == 12 && s3Many.Select(i => s3ManyGrp[i]).Distinct().Count() == 12, "20个未4K站抢12池时每站1条共12个不同站，绝不一家包场");
-
-                var s3MixReal = new List<bool>();
-                var s3MixGrp = new List<int>(); var s3MixNoms = new List<(string, int)>();
-                for (int g = 0; g < 15; g++) for (int k = 0; k < 3; k++) { s3MixGrp.Add(g); s3MixNoms.Add(("", 0)); s3MixReal.Add(g % 2 == 0); }
-                var s3Mix = QualityProbe.SelectStage3NormalUnlabeledIndices(s3MixReal, s3MixGrp, s3MixNoms, 12, 2);
-                Check("r5.stage3.mixed_15_sites_favors_non4k", s3Mix.Count == 12 && !s3Mix.Any(i => s3MixReal[i]) && s3Mix.GroupBy(i => s3MixGrp[i]).All(gr => gr.Count() <= 2), "15站中有真4K的被排除，其余未4K站优先每站1条再补第2条凑满12");
-
-                Check("r5.queue.labeled_before_normal_unl", QualityProbe.GetProbeQueueRank("4K", 1000, false, false) < QualityProbe.GetProbeQueueRank("", 1000, false, false), "队列内部也是标称高清档排在普通未标前");
-            }
-
-            // r6: stage 2 ONLY all nominal 4K across sites (no per-site 1 cap, no 1080P/蓝光/超清/unlabeled), stage 3 unlabeled pool excludes 蓝光/超清
-            {
-                var s2Grp = new List<int> { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4 };
-                var s2Noms = new List<(string, int)> {
-                    ("4K", 4000), ("4K", 4000), ("1080P", 1080), ("", 0),
-                    ("1080P", 1080), ("1080P", 1080),
-                    ("2K", 2000), ("", 0),
-                    ("720P", 720), ("", 0),
-                    QualityProbe.InferNominalQuality("B蓝光", "蓝光", new List<RawEp>()), ("", 0)
-                };
-                var s2Sel = QualityProbe.SelectStage2TopNominalIndices(s2Grp, s2Noms, 1080);
-                Check("r7.stage2.all4k_plus_site_top1_min1k", s2Sel.Count == 5 && s2Sel[0] == 0 && s2Sel[1] == 1 && s2Sel.Contains(4) && s2Sel.Contains(6) && s2Sel.Contains(10) && !s2Sel.Contains(2) && !s2Sel.Contains(5) && !s2Sel.Contains(8) && !s2Sel.Contains(9) && !s2Sel.Contains(11), "第2批=有4K站标4K全测(0,1) + 没4K站各挑1条≥1K最高标称代表(1K的4/2K的6/蓝光1K的10)，不再给有4K站补1K代表(2)，最高仅720P的站不挑代表(8)");
-                var s2OnlyUnl = QualityProbe.SelectStage2TopNominalIndices(new List<int> { 0, 0 }, new List<(string, int)> { ("", 0), ("", 0) }, 1080);
-                Check("r7.stage2.all_unlabeled_site_no_stage2", s2OnlyUnl.Count == 0, "整站全未标(无标称清晰度)不塞第2批，留第3批未标池抽测");
-
-                var brNom = QualityProbe.InferNominalQuality("B蓝光", "蓝光", new List<RawEp>());
-                var cqNom = QualityProbe.InferNominalQuality("超清", "超清", new List<RawEp>());
-                var s3MixNoms = new List<(string, int)> { brNom, cqNom, ("", 0), ("", 0) };
-                var s3MixGrp = new List<int> { 0, 0, 0, 1 };
-                var s3MixReal = new List<bool> { false, false, false, false };
-                var s3BrSel = QualityProbe.SelectStage3NormalUnlabeledIndices(s3MixReal, s3MixGrp, s3MixNoms, 12, 2);
-                Check("r6.stage3.bluray_excluded_unlabeled_kept", s3BrSel.Count == 2 && s3BrSel.Contains(2) && s3BrSel.Contains(3), "第3批未标池绝不抽蓝光/超清，只抽真未标线");
-            }
+            Check("r5.queue.labeled_before_normal_unl", QualityProbe.GetProbeQueueRank("4K", 1000, false, false) < QualityProbe.GetProbeQueueRank("", 1000, false, false), "队列内部也是标称高清档排在普通未标前");
 
             // r8 audit fixes self-tests
             Check("r8.playback.requeue_nonmanual_only", QualityProbe.ProbeHub.ShouldRequeueForPlaybackCancel(true, false) && !QualityProbe.ProbeHub.ShouldRequeueForPlaybackCancel(true, true) && !QualityProbe.ProbeHub.ShouldRequeueForPlaybackCancel(false, false), "仅在看片暂停时重排自动任务；手动任务与非暂停取消绝不重排回炉");
@@ -1215,6 +1189,24 @@ namespace PlayerShell
                     && !SiteBreaker.IsSlowSite(2, 1000, 2000)
                     && !SiteBreaker.IsSlowSite(3, 1000, 1000 + SiteBreaker.ResolveCooldown.Ticks + 1),
                     "连续 3 次解析失败且最近一次在 30 分钟内才算慢站");
+
+                // r54: representative-line combo ranking + cache identity + memory-cache freshness
+                Check("r54.repcombo.site_rank_by_real_combo", AppServices.RepComboSortSelfProbe(),
+                    "候选站按代表线路的真实（集数,画质）组合排序——100集1080P 站压过「100集720P + 5集4K」站，不得拼出假的 100集4K");
+                var longPid = new string('x', 240) + "_TAIL";
+                Check("r54.linekey.full_playid",
+                    QualityProbe.LineKey("src_x", "main", new List<RawEp> { new RawEp { PlayId = longPid } }).EndsWith(longPid, StringComparison.Ordinal),
+                    "LineKey 不再截断 PlayId 前 160 字符——不同长尾视频不得共用画质缓存键");
+                string ukDeep1 = QualityProbe.UrlCacheKey("https://example.com/vod/play/abcdef0123456789/index.m3u8?id=111&sign=AAA&t=1");
+                string ukDeep2 = QualityProbe.UrlCacheKey("https://example.com/vod/play/abcdef0123456789/index.m3u8?id=222&sign=BBB&t=2");
+                string ukDeep3 = QualityProbe.UrlCacheKey("https://example.com/vod/play/abcdef0123456789/index.m3u8?id=111&sign=CCC&t=3");
+                Check("r54.urlkey.identity_kept", ukDeep1 != ukDeep2 && ukDeep1 == ukDeep3,
+                    "同一路径不同业务参数（id）不共用缓存键；仅签名/时间类参数轮换仍共享键");
+                Check("r54.urlkey.shallow_full_url",
+                    QualityProbe.UrlCacheKey("https://example.com/a/1.m3u8?id=1") == "https://example.com/a/1.m3u8?id=1",
+                    "浅短路径退回完整 URL，不做跨视频共享");
+                Check("r54.memcache.expiry_read", QualityProbe.MemoryCacheExpirySelfProbe(),
+                    "内存画质缓存读取校验 24h 有效期：过期与未来时间戳拒绝，新鲜条目可读");
             }
 
             return res;
@@ -1289,6 +1281,83 @@ namespace PlayerShell
             r = ReLogUrl.Replace(r, "$1<hidden>");
             r = ReLogIpv4.Replace(r, "<ip>");
             return r;
+        }
+
+        // ---------------- r59 智能选源：播放反馈账本自检 ----------------
+        private static bool PlayFeedbackTrustSampleSelfProbe()
+        {
+            string k = "r59test|sample";
+            PlayFeedback.Wipe(k);
+            try
+            {
+                PlayFeedback.Record(k, PlayFeedback.KindComplete, 0);
+                if (PlayFeedback.TrustScore(k) != -1) return false; // 1 条 → 中性
+                PlayFeedback.Record(k, PlayFeedback.KindStartFast, 6000);
+                int t2 = PlayFeedback.TrustScore(k); // (36+8)/2=22 → 72
+                if (t2 < 60 || t2 > 90) return false;
+                for (int i = 0; i < 11; i++) PlayFeedback.Record(k, PlayFeedback.KindLongWatch, 0);
+                if (PlayFeedback.SampleCount(k) != 12) return false; // 窗口封顶 12
+                PlayFeedback.AgeAllForTest(8L * 24 * 3600 * TimeSpan.TicksPerSecond);
+                if (PlayFeedback.TrustScore(k) != -1) return false; // 7 天窗口过期 → 中性
+                return true;
+            }
+            finally { PlayFeedback.Wipe(k); }
+        }
+
+        private static bool PlayFeedbackTrustOrderSelfProbe()
+        {
+            string goodK = "r59test|lineGood", noneK = "r59test|noSample";
+            PlayFeedback.Wipe(goodK); PlayFeedback.Wipe(noneK);
+            try
+            {
+                PlayFeedback.Record(goodK, PlayFeedback.KindComplete, 0);
+                PlayFeedback.Record(goodK, PlayFeedback.KindComplete, 0); // 2 条完播 → 86
+                var a = new CandLineView { LineUid = "good", EpCount = 10, QualityReal = true, Quality = "1080P", ProbeState = "probed", ProbeKey = goodK, SpeedMbps = 1 };
+                var b = new CandLineView { LineUid = "plain", EpCount = 10, QualityReal = true, Quality = "1080P", ProbeState = "probed", ProbeKey = noneK, SpeedMbps = 99 };
+                var s1 = AppServices.SortCandLines(new List<CandLineView> { b, a });
+                if (s1.Count != 2 || s1[0].LineUid != "good") return false; // 同画质档：信任压过速度
+                var lo = new CandLineView { LineUid = "lo720", EpCount = 10, QualityReal = true, Quality = "720P", ProbeState = "probed", ProbeKey = goodK, SpeedMbps = 99 };
+                var hi = new CandLineView { LineUid = "hi1080", EpCount = 10, QualityReal = true, Quality = "1080P", ProbeState = "probed", ProbeKey = noneK, SpeedMbps = 1 };
+                var s2 = AppServices.SortCandLines(new List<CandLineView> { lo, hi });
+                if (s2.Count != 2 || s2[0].LineUid != "hi1080") return false; // 跨画质档：画质铁律不被信任推翻
+                return true;
+            }
+            finally { PlayFeedback.Wipe(goodK); PlayFeedback.Wipe(noneK); }
+        }
+
+        private static bool PlayFeedbackTrustPersistSelfProbe()
+        {
+            string k = "r59test|disk";
+            PlayFeedback.Wipe(k);
+            try
+            {
+                PlayFeedback.Record(k, PlayFeedback.KindComplete, 0);
+                PlayFeedback.Record(k, PlayFeedback.KindStartFast, 5000);
+                int before = PlayFeedback.TrustScore(k);
+                string json = PlayFeedback.DumpJson();
+                PlayFeedback.WipeAll();
+                if (PlayFeedback.TrustScore(k) != -1) return false; // 清空后确认真的掉了
+                PlayFeedback.LoadJson(json);
+                return PlayFeedback.TrustScore(k) == before; // 往返后一致
+            }
+            finally { PlayFeedback.Wipe(k); }
+        }
+
+        private static bool PlayFeedbackColdStartSelfProbe()
+        {
+            string k1 = "r59test|cold1", k2 = "r59test|cold2";
+            PlayFeedback.Wipe(k1); PlayFeedback.Wipe(k2);
+            try
+            {
+                if (PlayFeedback.TrustScore(k1) != -1) return false;
+                PlayFeedback.Record(k1, PlayFeedback.KindComplete, 0);
+                if (PlayFeedback.TrustScore(k1) != -1) return false; // 1 条仍中性
+                var fast = new CandLineView { LineUid = "fast", EpCount = 10, QualityReal = true, Quality = "1080P", ProbeState = "probed", ProbeKey = k1, SpeedMbps = 50 };
+                var slow = new CandLineView { LineUid = "slow", EpCount = 10, QualityReal = true, Quality = "1080P", ProbeState = "probed", ProbeKey = k2, SpeedMbps = 5 };
+                var s = AppServices.SortCandLines(new List<CandLineView> { slow, fast });
+                return s.Count == 2 && s[0].LineUid == "fast"; // 都无有效反馈 → 速度决定序（与 r58 行为一致）
+            }
+            finally { PlayFeedback.Wipe(k1); PlayFeedback.Wipe(k2); }
         }
     }
 }

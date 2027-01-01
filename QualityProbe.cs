@@ -29,6 +29,10 @@ namespace PlayerShell
 
         // Allow adjacent letters/digits (VIP4K, 4K3, 自建4K) — only SD requires token boundaries to avoid URL false positives.
         private static readonly Regex Re4K = new Regex(@"(?i)(?:4k|2160p)", RegexOptions.Compiled);
+        // r56: one UA identity for the probe HTTP clients and probe mpv instances — same as the playback default
+        // in MpvPlayerForm. A UA-filtering site used to pass the Chrome-UA precheck and then fail the empty-UA
+        // mpv decode ("可播但测不出"); per-line headers can still override via ProbePixelsAsync.
+        public const string ChromeUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
         private static readonly Regex Re2K = new Regex(@"(?i)(?:2k|1440p)", RegexOptions.Compiled);
         private static readonly Regex Re1080 = new Regex(@"(?i)(?:1080p|fhd)", RegexOptions.Compiled);
         private static readonly Regex ReBluray1080 = new Regex(@"(?:蓝光|超清)", RegexOptions.Compiled);
@@ -113,8 +117,8 @@ namespace PlayerShell
 
         public static string LineKey(string sourceId, string flag, IList<RawEp> eps)
         {
+            // r54: keep the full PlayId — truncating at 160 chars let distinct long-tail videos collide on one cache key.
             string first = (eps != null && eps.Count > 0) ? (eps[0].PlayId ?? "") : "";
-            if (first.Length > 160) first = first.Substring(0, 160);
             return (sourceId ?? "") + "|" + (flag ?? "") + "|" + first;
         }
 
@@ -126,7 +130,7 @@ namespace PlayerShell
         private static readonly ConcurrentDictionary<string, long> _probedUtcTicks = new ConcurrentDictionary<string, long>();
         private static readonly ConcurrentDictionary<string, SemaphoreSlim> _urlLocks = new ConcurrentDictionary<string, SemaphoreSlim>(StringComparer.Ordinal);
         private const long CacheMaxAgeTicks = 24L * 3600 * 10000000; // 24h
-        private const int ProbeCacheVersion = 2; // r48l: v2 invalidates every pre-cover-guard entry (posters probed as films, e.g. 1071x1610 -> 1080P)
+        private const int ProbeCacheVersion = 3; // r54: key identity change (full PlayId + stable query digest) invalidates all pre-r54 entries
 
         private static string ProbeCachePath { get { try { return System.IO.Path.Combine(Storage.DataDir, "probe_cache.json"); } catch { return ""; } } }
 
@@ -186,16 +190,49 @@ namespace PlayerShell
             catch { }
         }
 
-        private static string UrlCacheKey(string url)
+        // r54: query params that rotate per request (signatures / expiry / tokens) must not fragment the URL cache,
+        // but identity params (id / vid / fid / file / …) must NEVER be dropped — otherwise two different videos on
+        // the same path share one probed quality. Stable (non-volatile) params are digested into the cache key.
+        private static readonly HashSet<string> VolatileUrlQueryKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "sign", "signature", "sig", "token", "key", "auth", "auth_key", "auth_key_expires", "wssecret",
+            "wstime", "t", "st", "exp", "expires", "expire", "deadline", "timeout", "nonce", "timestamp"
+        };
+
+        public static string UrlCacheKey(string url)
         {
             try
             {
                 var u = new Uri(url);
                 string p = u.AbsolutePath ?? "";
-                // Only share cache across signed URLs that have a deep, specific file path (>=3 segments and >=14 chars).
+                // Only share cache across signed URLs that have a deep, specific file path (>=2 segments and >=14 chars).
                 // Root-level short tokens must use full URL so different videos never get mixed up.
                 int segs = p.Split(new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries).Length;
-                if (p.Length >= 14 && segs >= 2) return u.Host.ToLowerInvariant() + p.ToLowerInvariant();
+                if (p.Length >= 14 && segs >= 2)
+                {
+                    var stable = new List<string>();
+                    string q = u.Query ?? "";
+                    if (q.Length > 1)
+                    {
+                        foreach (var part in q.Substring(1).Split('&'))
+                        {
+                            if (string.IsNullOrEmpty(part)) continue;
+                            int eq = part.IndexOf('=');
+                            string k = eq < 0 ? part : part.Substring(0, eq);
+                            if (string.IsNullOrEmpty(k) || VolatileUrlQueryKeys.Contains(k)) continue;
+                            stable.Add(k.ToLowerInvariant() + "=" + (eq < 0 ? "" : part.Substring(eq + 1)));
+                        }
+                    }
+                    if (stable.Count == 0) return u.Host.ToLowerInvariant() + p.ToLowerInvariant();
+                    stable.Sort(StringComparer.Ordinal);
+                    using (var sha = System.Security.Cryptography.SHA256.Create())
+                    {
+                        var hash = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(string.Join("&", stable)));
+                        var sb = new System.Text.StringBuilder(12);
+                        for (int i = 0; i < 6; i++) sb.Append(hash[i].ToString("x2"));
+                        return u.Host.ToLowerInvariant() + p.ToLowerInvariant() + "|" + sb.ToString();
+                    }
+                }
                 return u.ToString();
             }
             catch { return url ?? ""; }
@@ -243,7 +280,10 @@ namespace PlayerShell
         private static bool TryGetProbedVal(string key, out QVal v)
         {
             EnsureDiskCacheLoaded();
-            return _probedByLine.TryGetValue(key, out v) && IsStandardProbedLabel(v.Label);
+            if (!_probedByLine.TryGetValue(key, out v) || !IsStandardProbedLabel(v.Label)) return false;
+            // r54: memory reads enforce the same validity as the disk cleaner — no stale (24h+) or future-dated entry.
+            if (!_probedUtcTicks.TryGetValue(key, out var t)) return false;
+            return IsFreshStandardCacheEntry(v.Label, t, DateTime.UtcNow.Ticks);
         }
 
         public static bool IsProbed(string key, out string label, out int score, out double mbps)
@@ -260,6 +300,24 @@ namespace PlayerShell
             if (!TryGetProbedVal(key, out var v)) return false;
             label = v.Label; score = QualityScoreOf(v.Label); mbps = v.Mbps; w = v.Width; h = v.Height;
             return true;
+        }
+
+        // r54: selftest hook — memory read must reject stale (24h+) and future-dated entries, accept fresh ones.
+        public static bool MemoryCacheExpirySelfProbe()
+        {
+            string k = "r54_expiry_selfprobe_key";
+            try
+            {
+                RememberProbed(k, "1080P", 0, 0, 1920, 1080);
+                long now = DateTime.UtcNow.Ticks;
+                _probedUtcTicks[k] = now - CacheMaxAgeTicks - TimeSpan.TicksPerSecond; // >24h old
+                if (IsProbed(k, out _, out _, out _)) return false;
+                _probedUtcTicks[k] = now + TimeSpan.TicksPerHour * 2; // future clock-skew guard
+                if (IsProbed(k, out _, out _, out _)) return false;
+                _probedUtcTicks[k] = now - TimeSpan.TicksPerMinute;   // fresh
+                return IsProbed(k, out _, out var sc, out _) && sc == QualityScoreOf("1080P");
+            }
+            finally { _probedByLine.TryRemove(k, out _); _probedUtcTicks.TryRemove(k, out _); }
         }
 
         private static string DecodeIdentityPath(string playId)
@@ -481,26 +539,6 @@ namespace PlayerShell
             return res;
         }
 
-        // Core iron rule: ONLY probe lines at max nominal tier OR unlabeled (score 0); NEVER lines labeled lower than max tier.
-        public static List<int> SelectAutoProbeIndices(IList<(string label, int score)> noms, int maxUnlabeled = 6)
-        {
-            var res = new List<int>();
-            if (noms == null || noms.Count == 0) return res;
-            int maxTier = 0;
-            for (int i = 0; i < noms.Count; i++) maxTier = Math.Max(maxTier, NominalTier(noms[i].label));
-            int unlabeledAdded = 0;
-            for (int i = 0; i < noms.Count; i++)
-            {
-                int t = NominalTier(noms[i].label);
-                if (t > 0 && t == maxTier) res.Add(i);
-            }
-            for (int i = 0; i < noms.Count && unlabeledAdded < Math.Max(0, maxUnlabeled); i++)
-            {
-                if (NominalTier(noms[i].label) == 0) { res.Add(i); unlabeledAdded++; }
-            }
-            return res;
-        }
-
         // 免登线路判定：线路名（flag）含「免登」二字或源已标记 IsFree，与 KeepPlayableLines 的免登口径一致。
         public static bool IsFreeFlagLine(string flag, bool isFreeProp) => isFreeProp || (!string.IsNullOrEmpty(flag) && flag.Contains("免登"));
 
@@ -534,46 +572,6 @@ namespace PlayerShell
             return 4; // wave 4: fully unlabeled (sampled only when the group has no label at all)
         }
 
-        // Stage-2 selection (r7): ALL nominal "4K" lines across all sites FIRST, PLUS for each site WITHOUT nominal 4K
-        // whose own highest nominal tier >= minRepTier (default 1080 = at least 1K nominal, incl. 2K/原画/蓝光/超清 tier)
-        // pick ONE representative of that site's highest nominal tier. Sites whose max nominal is only 720P/480P get no rep.
-        public static List<int> SelectStage2TopNominalIndices(IList<int> groupKeys, IList<(string label, int score)> noms, int minRepTier = 1080)
-        {
-            var res = new List<int>();
-            if (noms == null || noms.Count == 0) return res;
-            for (int i = 0; i < noms.Count; i++)
-                if (string.Equals(noms[i].label, "4K", StringComparison.Ordinal)) res.Add(i);
-
-            var groupOrder = new List<int>();
-            var groupHas4K = new Dictionary<int, bool>();
-            var groupMaxTier = new Dictionary<int, int>();
-            var groupBestIdx = new Dictionary<int, int>();
-            for (int i = 0; i < noms.Count; i++)
-            {
-                int g = (groupKeys != null && i < groupKeys.Count) ? groupKeys[i] : i;
-                if (!groupHas4K.ContainsKey(g)) { groupOrder.Add(g); groupHas4K[g] = false; groupMaxTier[g] = 0; groupBestIdx[g] = -1; }
-                if (string.Equals(noms[i].label, "4K", StringComparison.Ordinal)) groupHas4K[g] = true;
-                int t = NominalTier(noms[i].label);
-                if (t > groupMaxTier[g]) groupMaxTier[g] = t;
-            }
-            for (int i = 0; i < noms.Count; i++)
-            {
-                int g = (groupKeys != null && i < groupKeys.Count) ? groupKeys[i] : i;
-                int t = NominalTier(noms[i].label);
-                if (t <= 0 || t != groupMaxTier[g]) continue;
-                int bi = groupBestIdx[g];
-                if (bi < 0 || noms[i].score > noms[bi].score) groupBestIdx[g] = i;
-            }
-            foreach (int g in groupOrder)
-            {
-                if (groupHas4K[g]) continue;
-                if (groupMaxTier[g] < minRepTier) continue;
-                int bi = groupBestIdx[g];
-                if (bi >= 0) res.Add(bi);
-            }
-            return res;
-        }
-
         // Cross-site unlabeled sampling: Emby unlabeled gets its own quota (never squeezed by normal sites),
         // normal unlabeled is round-robin per candidate group (1 per site in pass 1, etc.) so one site never eats all slots.
         public static List<int> SelectSpreadUnlabeledIndices(IList<int> groupKeys, IList<bool> isEmby, IList<(string label, int score)> noms, int maxEmbyTotal, int maxNormalTotal, int maxPerNormalSite)
@@ -604,30 +602,6 @@ namespace PlayerShell
                     if (round < normalByGroup[g].Count) { res.Add(normalByGroup[g][round]); normalAdded++; }
                 }
             }
-            return res;
-        }
-
-        // Stage-3 normal unlabeled allocation: candidates that ALREADY have a measured real 4K get quota 0 (skipped);
-        // candidates without real 4K share maxNormalTotal round-robin (1 each first, then 2nd pass up to maxPerNormalSite).
-        public static List<int> SelectStage3NormalUnlabeledIndices(IList<bool> ownerHasReal4K, IList<int> groupKeys, IList<(string label, int score)> noms, int maxNormalTotal, int maxPerNormalSite)
-        {
-            var res = new List<int>();
-            if (noms == null || noms.Count == 0) return res;
-            var origIdx = new List<int>();
-            var filteredGrp = new List<int>();
-            var filteredNoms = new List<(string label, int score)>();
-            for (int i = 0; i < noms.Count; i++)
-            {
-                bool has4k = ownerHasReal4K != null && i < ownerHasReal4K.Count && ownerHasReal4K[i];
-                if (has4k || NominalTier(noms[i].label) != 0) continue;
-                origIdx.Add(i);
-                filteredGrp.Add(groupKeys != null && i < groupKeys.Count ? groupKeys[i] : i);
-                filteredNoms.Add(noms[i]);
-            }
-            var allFalseEm = new List<bool>();
-            for (int i = 0; i < filteredNoms.Count; i++) allFalseEm.Add(false);
-            var rel = SelectSpreadUnlabeledIndices(filteredGrp, allFalseEm, filteredNoms, 0, maxNormalTotal, maxPerNormalSite);
-            foreach (int r in rel) if (r >= 0 && r < origIdx.Count) res.Add(origIdx[r]);
             return res;
         }
 
@@ -1344,13 +1318,13 @@ namespace PlayerShell
                 MaxConnectionsPerServer = 64
             };
             var c = new HttpClient(handler, true) { Timeout = TimeSpan.FromSeconds(20) };
-            c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
+            c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", ChromeUa);
             return c;
         }
 
-        public static async Task<(int w, int h, double mbps)> ProbeRealQualityFastAsync(string url, Dictionary<string, string> headers, int timeoutMs, CancellationToken ct)
+        public static async Task<(int w, int h, double mbps, int status)> ProbeRealQualityFastAsync(string url, Dictionary<string, string> headers, int timeoutMs, CancellationToken ct)
         {
-            if (string.IsNullOrEmpty(url) || !url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return (0, 0, 0);
+            if (string.IsNullOrEmpty(url) || !url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return (0, 0, 0, 0);
             using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 cts.CancelAfter(timeoutMs);
@@ -1359,17 +1333,19 @@ namespace PlayerShell
                     return await ProbeFastCoreAsync(url, headers, cts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-                catch { return (0, 0, 0); }
+                catch { return (0, 0, 0, 0); }
             }
         }
 
-        private static async Task<(int w, int h, double mbps)> ProbeFastCoreAsync(string url, Dictionary<string, string> headers, CancellationToken ct)
+        // r57: status carries the FIRST response's HTTP code so the caller can kill dead sources on the same
+        // request that tries the header parse (subsumes the old separate precheck round trip).
+        private static async Task<(int w, int h, double mbps, int status)> ProbeFastCoreAsync(string url, Dictionary<string, string> headers, CancellationToken ct)
         {
             int w = 0, h = 0; double mbps = 0;
             using (var req = BuildGetReq(url, headers, "bytes=0-524287"))
             using (var resp = await DirectVideoHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
             {
-                if (!resp.IsSuccessStatusCode) return (0, 0, 0);
+                if (!resp.IsSuccessStatusCode) return (0, 0, 0, (int)resp.StatusCode);
                 string ctHeader = "";
                 try { if (resp.Content.Headers.ContentType != null) ctHeader = resp.Content.Headers.ContentType.ToString(); } catch { }
                 long totalLen = 0;
@@ -1403,7 +1379,8 @@ namespace PlayerShell
                                     n += r2;
                                 }
                                 string txt = Encoding.UTF8.GetString(buf, 0, n);
-                                return await ProbeFastHlsAsync(txt, finalBase, headers, ct).ConfigureAwait(false);
+                                var hls = await ProbeFastHlsAsync(txt, finalBase, headers, ct).ConfigureAwait(false);
+                                return (hls.w, hls.h, hls.mbps, 0); // first response was OK — the source is alive even if the variant parse came up empty
                             }
                         }
                         if (n >= 32768)
@@ -1419,7 +1396,7 @@ namespace PlayerShell
                     {
                         double secs = sw.Elapsed.TotalSeconds;
                         mbps = n > 0 && secs > 0.05 ? Math.Round(n / 1048576.0 / secs, 2) : 0;
-                        return (w, h, mbps);
+                        return (w, h, mbps, 0);
                     }
                     if (totalLen > 3L * 1024 * 1024)
                     {
@@ -1445,8 +1422,8 @@ namespace PlayerShell
                             }
                         }
                     }
-                    if (w >= 240 && h >= 200) return (w, h, mbps);
-                    return (0, 0, 0);
+                    if (w >= 240 && h >= 200) return (w, h, mbps, 0);
+                    return (0, 0, 0, 0);
                 }
             }
         }
@@ -1839,33 +1816,10 @@ namespace PlayerShell
                 }
             }
 
-            // r51b: cheap HEAD-ish precheck (Range 0-0) — catches 403/404/410 dead sources in ~1-2s.
-            // Any transport exception returns ok=true so mpv still gets its normal attempt.
-            private static readonly HttpClient _preHttp = new HttpClient(new HttpClientHandler { UseProxy = false, AutomaticDecompression = System.Net.DecompressionMethods.None, AllowAutoRedirect = true }) { Timeout = TimeSpan.FromSeconds(8) };
-            public static async Task<(bool ok, int status)> PrecheckHttpAsync(string url, Dictionary<string, string> headers, int timeoutMs, CancellationToken ct)
-            {
-                try
-                {
-                    if (string.IsNullOrEmpty(url) || (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))) return (true, 0);
-                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    cts.CancelAfter(timeoutMs);
-                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                    try { req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 0); } catch { }
-                    if (headers != null)
-                        foreach (var kv in headers)
-                        {
-                            if (string.IsNullOrWhiteSpace(kv.Key) || string.IsNullOrEmpty(kv.Value)) continue;
-                            if (string.Equals(kv.Key, "Range", StringComparison.OrdinalIgnoreCase) || string.Equals(kv.Key, "Accept-Encoding", StringComparison.OrdinalIgnoreCase)) continue;
-                            try { req.Headers.TryAddWithoutValidation(kv.Key, kv.Value); } catch { }
-                        }
-                    using var resp = await _preHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
-                    int st = (int)resp.StatusCode;
-                    return (st >= 200 && st < 400, st);
-                }
-                catch { return (true, 0); }
-            }
+            // r51b→r57: the standalone precheck was folded into the fast lane (its status now kills dead
+            // sources on the same request), so this function is retired.
 
-            public static async Task<(int w, int h, double mbps)> ProbePixelsAsync(string url, Dictionary<string, string> headers, int timeoutMs, CancellationToken ct, bool ignorePause = false)
+            public static async Task<(int w, int h, double mbps, bool noFilm)> ProbePixelsAsync(string url, Dictionary<string, string> headers, int timeoutMs, CancellationToken ct, bool ignorePause = false)
             {
                 bool entered = false;
                 bool enteredPlaybackSem = false;
@@ -1888,10 +1842,11 @@ namespace PlayerShell
                         // Clear old headers & apply per-source anti-hotlink headers
                         MpvApi.Set(h, "http-header-fields", "");
                         MpvApi.Set(h, "referrer", "");
+                        bool uaSet = false;
                         if (headers != null)
                         {
                             string ua, refh;
-                            if (headers.TryGetValue("User-Agent", out ua) || headers.TryGetValue("user-agent", out ua)) { try { MpvApi.Set(h, "user-agent", ua); } catch { } }
+                            if (headers.TryGetValue("User-Agent", out ua) || headers.TryGetValue("user-agent", out ua)) { try { MpvApi.Set(h, "user-agent", ua); uaSet = true; } catch { } }
                             if (headers.TryGetValue("Referer", out refh) || headers.TryGetValue("Referer".ToLowerInvariant(), out refh) || headers.TryGetValue("referer", out refh)) { try { MpvApi.Set(h, "referrer", refh); } catch { } }
                             var parts = new List<string>();
                             foreach (var kv in headers)
@@ -1902,15 +1857,22 @@ namespace PlayerShell
                             }
                             if (parts.Count > 0) MpvApi.Set(h, "http-header-fields", string.Join(",", parts));
                         }
+                        // r56: default the probe mpv to the same Chrome UA as playback — the pooled handle used to
+                        // run with an empty UA, so UA-filtering sites passed the Chrome-UA precheck and then failed
+                        // the mpv decode ("可播但测不出"). A per-line UA (set above) always wins.
+                        if (!uaSet) { try { MpvApi.Set(h, "user-agent", QualityProbe.ChromeUa); } catch { } }
 
                         if (MpvApi.Cmd(h, "loadfile", url, "replace") < 0)
                         {
                             healthy = false;
-                            return (0, 0, 0);
+                            return (0, 0, 0, false);
                         }
                         var sw = Stopwatch.StartNew();
                         bool connKicked = false;
                         bool coverChecked = false;
+                        bool imgChecked = false;
+                        bool audioOnlyChecked = false;
+                        bool noFilm = false;
                         long fwPrev = -1; long fwPrevMs = 0; double bestMbps = 0;
                         (int, int) BestFilmTrack()
                         {
@@ -1970,6 +1932,44 @@ namespace PlayerShell
                                     else { w = 0; hgt = 0; } // poster so far, no film track visible yet — retry next tick
                                 }
                             }
+                            // r56: no-film fast death — once the demuxer has parsed tracks, a stream whose ONLY video
+                            // tracks are posters/covers (image flag or image-like codec) can never produce a film frame;
+                            // waiting out the whole first-frame window is pure waste. Portrait REAL video (vertical
+                            // dramas) is deliberately NOT dead here — codec decides, orientation does not.
+                            if (!imgChecked && sw.ElapsedMilliseconds > 4000)
+                            {
+                                imgChecked = true;
+                                int tCnt = ParseDim(MpvApi.Get(h, "track-list/count"));
+                                if (tCnt > 0)
+                                {
+                                    int filmV = 0, imgV = 0;
+                                    for (int ti = 0; ti < tCnt && ti < 64; ti++)
+                                    {
+                                        if (!string.Equals(MpvApi.Get(h, "track-list/" + ti + "/type"), "video", StringComparison.OrdinalIgnoreCase)) continue;
+                                        bool im = string.Equals(MpvApi.Get(h, "track-list/" + ti + "/image"), "true", StringComparison.OrdinalIgnoreCase)
+                                               || string.Equals(MpvApi.Get(h, "track-list/" + ti + "/albumart"), "true", StringComparison.OrdinalIgnoreCase);
+                                        string cd = MpvApi.Get(h, "track-list/" + ti + "/codec") ?? "";
+                                        if (im || IsImageLikeCodec(cd)) imgV++; else filmV++;
+                                    }
+                                    if (filmV == 0 && imgV > 0) { noFilm = true; break; }
+                                }
+                            }
+                            // r56: audio-only streams (parsed, zero video tracks at all) never decode a frame either;
+                            // give HLS/DASH a longer 7s grace before declaring them dead.
+                            if (!audioOnlyChecked && sw.ElapsedMilliseconds > 7000)
+                            {
+                                audioOnlyChecked = true;
+                                int tCnt2 = ParseDim(MpvApi.Get(h, "track-list/count"));
+                                if (tCnt2 > 0)
+                                {
+                                    bool anyVideo = false;
+                                    for (int ti = 0; ti < tCnt2 && ti < 64; ti++)
+                                    {
+                                        if (string.Equals(MpvApi.Get(h, "track-list/" + ti + "/type"), "video", StringComparison.OrdinalIgnoreCase)) { anyVideo = true; break; }
+                                    }
+                                    if (!anyVideo) { noFilm = true; break; }
+                                }
+                            }
                             // r40: measure download rate from the demuxer cache growth — no separate speed test.
                             long fw = ExtractFwBytes(MpvApi.Get(h, "demuxer-cache-state"));
                             if (fw >= 0)
@@ -1988,7 +1988,7 @@ namespace PlayerShell
                             if (w >= 240 && hgt >= 200)
                             {
                                 string lbl = QualityFromLongSide(w, hgt);
-                                if (!string.IsNullOrEmpty(lbl)) return (w, hgt, bestMbps);
+                                if (!string.IsNullOrEmpty(lbl)) return (w, hgt, bestMbps, false);
                             }
                             if (sw.ElapsedMilliseconds > 3500 && !connKicked && ParseDim(MpvApi.Get(h, "track-list/count")) == 0)
                             {
@@ -2010,7 +2010,7 @@ namespace PlayerShell
                                 + " eof=" + MpvApi.GetBoolFast(h, "eof-reached") + " fw=" + fwPrev + " mbps=" + bestMbps.ToString("0.0"));
                         }
                         catch { }
-                        return (0, 0, bestMbps);
+                        return (0, 0, bestMbps, noFilm);
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { healthy = false; throw; }
@@ -2018,7 +2018,7 @@ namespace PlayerShell
                 {
                     healthy = false;
                     Storage.Log("MpvPixelProber err: " + ex.Message);
-                    return (0, 0, 0);
+                    return (0, 0, 0, false);
                 }
                 finally
                 {
@@ -2098,12 +2098,76 @@ namespace PlayerShell
         {
             private static readonly ConcurrentDictionary<string, ProbeHubItem> _pending = new ConcurrentDictionary<string, ProbeHubItem>(StringComparer.Ordinal);
             private static readonly ConcurrentDictionary<string, long> _failedAt = new ConcurrentDictionary<string, long>(StringComparer.Ordinal);
+            // r56: per-line failure CLASS — cooldown length follows the class (dead link 60min / first-frame
+            // timeout 30min / generic error 10min) instead of one-size-10min. Capacity sweep stays with 批次⑥.
+            private static readonly ConcurrentDictionary<string, byte> _failClass = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
             private static readonly ConcurrentDictionary<string, byte> _inFlight = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
             private class RunCtsEntry { public CancellationTokenSource Cts; public bool Manual; }
             private static readonly ConcurrentDictionary<int, RunCtsEntry> _runCts = new ConcurrentDictionary<int, RunCtsEntry>();
             private static int _runSeq = 0;
             private static long _submitSeq = 0;
-            private const long FailCooldownTicks = 6000000000L; // r50: 失败冷却 24h→10min——冷却到期自动补测，同站未标线换线重试
+
+            // r56: failure-class cooldown matrix (pure; covered by selftest).
+            public const byte FailClsError = 0, FailClsTimeout = 1, FailClsDeath = 2;
+            public static long FailCooldownTicksFor(byte cls)
+                => cls == FailClsDeath ? 60L * 60L * 10000000L
+                 : cls == FailClsTimeout ? 30L * 60L * 10000000L
+                 : 10L * 60L * 10000000L;
+            public static byte ClassifyFailReason(string reason)
+            {
+                if (string.IsNullOrEmpty(reason)) return FailClsError;
+                if (reason.StartsWith("源拒发 HTTP", StringComparison.Ordinal) || reason.StartsWith("无正片轨", StringComparison.Ordinal)) return FailClsDeath;
+                if (reason.StartsWith("首帧超时", StringComparison.Ordinal)) return FailClsTimeout;
+                return FailClsError;
+            }
+            private static void RecordFail(string lineKey, byte cls)
+            {
+                if (string.IsNullOrEmpty(lineKey)) return;
+                _failedAt[lineKey] = DateTime.UtcNow.Ticks;
+                _failClass[lineKey] = cls;
+            }
+
+            // r58: play-time reuse of the probe's own resolve — the probe already paid the (up to 12~30s)
+            // resolve cost seconds before the user clicks play; reusing it removes a whole resolve from the
+            // start-up path. Bounded + short TTL (play URLs can be short-lived tokens); same-episode only.
+            private sealed class PlayResolveEntry { public ResolvedPlay Rp; public string PlayId; public long Ticks; }
+            private static readonly ConcurrentDictionary<string, PlayResolveEntry> _playResolve = new ConcurrentDictionary<string, PlayResolveEntry>(StringComparer.Ordinal);
+            internal const long PlayResolveTtlTicks = 180L * TimeSpan.TicksPerSecond;
+            private static void RememberPlayResolve(string lineKey, ResolvedPlay rp, string playId)
+            {
+                if (string.IsNullOrEmpty(lineKey) || rp == null || string.IsNullOrEmpty(rp.Url)) return;
+                if (_playResolve.Count > 240)
+                {
+                    foreach (var old in _playResolve.ToArray().OrderBy(kv => kv.Value.Ticks).Take(60)) _playResolve.TryRemove(old.Key, out _);
+                }
+                _playResolve[lineKey] = new PlayResolveEntry { Rp = rp, PlayId = playId, Ticks = DateTime.UtcNow.Ticks };
+            }
+            public static bool TryGetFreshPlayResolve(string lineKey, string playId, out ResolvedPlay rp)
+            {
+                rp = null;
+                if (string.IsNullOrEmpty(lineKey) || _playResolve.Count == 0) return false;
+                if (!_playResolve.TryGetValue(lineKey, out var e) || e == null || e.Rp == null) return false;
+                long age = DateTime.UtcNow.Ticks - e.Ticks;
+                if (age < 0 || age > PlayResolveTtlTicks) return false;
+                if (!string.Equals(e.PlayId ?? "", playId ?? "", StringComparison.Ordinal)) return false; // 只复用同一集
+                rp = e.Rp;
+                return true;
+            }
+            // r58: selftest hook — TTL + same-episode guard on the play-resolve reuse path.
+            public static bool PlayResolveCacheSelfProbe()
+            {
+                string k = "r58_playresolve_key";
+                try
+                {
+                    RememberPlayResolve(k, new ResolvedPlay { Url = "https://example.com/a.m3u8" }, "ep1");
+                    if (!TryGetFreshPlayResolve(k, "ep1", out var rp1) || rp1.Url != "https://example.com/a.m3u8") return false;
+                    if (TryGetFreshPlayResolve(k, "ep2", out _)) return false; // 不同集不得复用
+                    _playResolve[k].Ticks = DateTime.UtcNow.Ticks - PlayResolveTtlTicks - TimeSpan.TicksPerSecond;
+                    if (TryGetFreshPlayResolve(k, "ep1", out _)) return false; // 过期不得复用
+                    return true;
+                }
+                finally { _playResolve.TryRemove(k, out _); }
+            }
 
             public static Func<ProbeHubItem, bool> ShouldSkipBeforeRun = null;
             public static Action<ProbeHubItem> JobDroppedBeforeRun = null;
@@ -2147,8 +2211,28 @@ namespace PlayerShell
 
             public static bool IsFailedRecently(string key)
             {
-                long t;
-                return _failedAt.TryGetValue(key, out t) && (DateTime.UtcNow.Ticks - t) < FailCooldownTicks;
+                if (string.IsNullOrEmpty(key)) return false;
+                if (!_failedAt.TryGetValue(key, out var t)) return false;
+                byte cls = _failClass.TryGetValue(key, out var c) ? c : FailClsError;
+                return (DateTime.UtcNow.Ticks - t) < FailCooldownTicksFor(cls);
+            }
+
+            // r56: selftest hook — class-aware cooldown read path (dict-backed, time-shifted entries).
+            public static bool CooldownMatrixSelfProbe()
+            {
+                string k = "r56_cls_selfprobe_key";
+                try
+                {
+                    RecordFail(k, FailClsDeath);
+                    _failedAt[k] = DateTime.UtcNow.Ticks - 30L * 60L * 10000000L; // 30min ago, Death class → still cooling
+                    if (!IsFailedRecently(k)) return false;
+                    _failedAt[k] = DateTime.UtcNow.Ticks - 61L * 60L * 10000000L; // 61min ago → expired even for Death
+                    if (IsFailedRecently(k)) return false;
+                    RecordFail(k, FailClsError);
+                    _failedAt[k] = DateTime.UtcNow.Ticks - 11L * 60L * 10000000L; // 11min ago, Error class → expired (10min)
+                    return !IsFailedRecently(k);
+                }
+                finally { _failedAt.TryRemove(k, out _); _failClass.TryRemove(k, out _); }
             }
 
             // r51c: 播放失败反馈闭环——某条线真机播放卡死（P2 两连失败）时由播放器回传，30 分钟内排序降权
@@ -2158,7 +2242,7 @@ namespace PlayerShell
             {
                 if (string.IsNullOrEmpty(lineKey)) return;
                 _playbackFailedAt[lineKey] = DateTime.UtcNow;
-                _failedAt[lineKey] = DateTime.UtcNow.Ticks;
+                RecordFail(lineKey, FailClsError);
             }
             public static bool IsPlaybackFailedRecently(string lineKey)
             {
@@ -2229,24 +2313,59 @@ namespace PlayerShell
                 }
                 // Never overwrite a newer/force job that was queued for the same line while we were running.
                 if (!_pending.TryGetValue(job.LineKey, out var cur) || cur == null || cur.Seq <= job.Seq)
+                {
                     _pending[job.LineKey] = job;
+                    MarkOrderDirty(); // r57: pending content changed → next pickup rebuilds the order cache
+                }
                 try { if (JobRequeued != null) JobRequeued(job); } catch { }
             }
 
+            // r57: sorted-order cache — the rank sort used to run on EVERY worker pickup (O(n log n) each).
+            // Every comparator input is submit-time-immutable (rank inputs, SlowSite, Priority, NomScore, Seq),
+            // so the order only changes when items are ADDED or requeued: rebuild on mutation, then workers
+            // consume removals from the frozen snapshot in head order.
+            private static readonly object _orderGate = new object();
+            private static List<ProbeHubItem> _orderCache = null;
+            private static volatile bool _orderDirty = true;
+            private static void MarkOrderDirty() { _orderDirty = true; }
+            private static List<ProbeHubItem> OrderSnapshot()
+            {
+                lock (_orderGate)
+                {
+                    if (_orderDirty || _orderCache == null)
+                    {
+                        _orderCache = _pending.Values.OrderBy(x => QualityProbe.GetProbeQueueRank(x.NomLabel, x.Priority, x.ManualPriority, x.Src != null && string.Equals(x.Src.Kind, "emby", StringComparison.OrdinalIgnoreCase), x.Line != null && QualityProbe.IsFreeFlagLine(x.Line.Flag, x.Line.IsFree), !string.IsNullOrEmpty(x.SearchCardKey))).ThenBy(x => x.SlowSite ? 1 : 0).ThenByDescending(x => x.Priority).ThenByDescending(x => x.NomScore).ThenBy(x => x.Seq).ToList();
+                        _orderDirty = false;
+                    }
+                    return _orderCache;
+                }
+            }
+
+            private static int _emitPending = 0;
             private static void EnqueueResult(ProbeHubResult r)
             {
                 if (r == null || string.IsNullOrEmpty(r.LineKey)) return;
                 _outQ.Enqueue(r);
                 lock (_emitGate)
                 {
-                    if (_emitTimer == null) _emitTimer = new System.Threading.Timer(_ =>
+                    if (_emitTimer == null)
                     {
-                        var batch = new List<ProbeHubResult>();
-                        ProbeHubResult item;
-                        while (_outQ.TryDequeue(out item)) batch.Add(item);
-                        if (batch.Count > 0 && BatchReady != null) { try { BatchReady(batch); } catch { } }
-                    }, null, 450, Timeout.Infinite);
-                    else _emitTimer.Change(450, Timeout.Infinite);
+                        _emitTimer = new System.Threading.Timer(_ =>
+                        {
+                            // r57: fixed window — the scheduled flush is never postponed by later results;
+                            // the flag resets first so results landing during the drain schedule the next window.
+                            Interlocked.Exchange(ref _emitPending, 0);
+                            var batch = new List<ProbeHubResult>();
+                            ProbeHubResult item;
+                            while (_outQ.TryDequeue(out item)) batch.Add(item);
+                            if (batch.Count > 0 && BatchReady != null) { try { BatchReady(batch); } catch { } }
+                        }, null, 450, Timeout.Infinite);
+                        Interlocked.Exchange(ref _emitPending, 1);
+                    }
+                    // r57: was Change(450, Infinite) on EVERY result — a steady backfill stream postponed the
+                    // push indefinitely. Fixed window: only schedule when nothing is scheduled; the pending
+                    // flush fires on time and carries everything queued up to that moment.
+                    else if (Interlocked.CompareExchange(ref _emitPending, 1, 0) == 0) _emitTimer.Change(450, Timeout.Infinite);
                 }
             }
 
@@ -2277,6 +2396,7 @@ namespace PlayerShell
                     }
                     it.Seq = Interlocked.Increment(ref _submitSeq);
                     _pending[it.LineKey] = it; // force jobs can replace/bump pending duplicate priority
+                    MarkOrderDirty(); // r57: pending content changed → next pickup rebuilds the order cache
                     added++;
                     try { _wake.Release(); } catch { }
                 }
@@ -2308,7 +2428,9 @@ namespace PlayerShell
                     {
                         await _wake.WaitAsync();
                         ProbeHubItem job = null;
-                        var snap = _pending.Values.OrderBy(x => QualityProbe.GetProbeQueueRank(x.NomLabel, x.Priority, x.ManualPriority, x.Src != null && string.Equals(x.Src.Kind, "emby", StringComparison.OrdinalIgnoreCase), x.Line != null && QualityProbe.IsFreeFlagLine(x.Line.Flag, x.Line.IsFree), !string.IsNullOrEmpty(x.SearchCardKey))).ThenBy(x => x.SlowSite ? 1 : 0).ThenByDescending(x => x.Priority).ThenByDescending(x => x.NomScore).ThenBy(x => x.Seq).Take(32).ToList();
+                        // r57: consume from the cached sorted snapshot (rebuilt only when pending mutates) —
+                        // no per-pickup LINQ sort. The snapshot list is never mutated, only replaced.
+                        var snap = OrderSnapshot();
                         // r51c: 领取即原子占位 _inFlight——修「取出后才标记」窗口内重复提交导致同线并发双测。
                         foreach (var cand in snap)
                         {
@@ -2376,7 +2498,7 @@ namespace PlayerShell
                         {
                             if (job.SpeedOnly) { if (PauseByPlayback) ReleaseSpeedOnlyCooldown(job.LineKey); return; }
                             if (ShouldRequeueForPlaybackCancel(PauseByPlayback, job.ManualPriority)) RequeuePending(job); // paused by playback: resume later
-                            else { _failedAt[job.LineKey] = DateTime.UtcNow.Ticks; EmitFail(job, "探测中断"); } // non-pause cancel/32s timeout: must settle badge
+                            else { RecordFail(job.LineKey, FailClsError); EmitFail(job, "探测中断"); } // non-pause cancel/32s timeout: must settle badge
                             return;
                         }
                         if (playTask.Status == TaskStatus.RanToCompletion) rp = playTask.Result;
@@ -2389,11 +2511,12 @@ namespace PlayerShell
                             Storage.Log("Probe fail resolve flag=" + (job.Line.Flag ?? "") + " key=" + job.LineKey + " reason=" + reason + " ms=" + rsw.ElapsedMilliseconds + " budget=" + resMs + (job.SlowSite ? " slow" : ""));
                             // r53: 解析失败按站点累计；连续 3 次后这个站点的自动探测缩预算、排到最后
                             if (resKey.Length > 0) SiteBreaker.RecordResolveFail(resKey, job.Cat.CleanName);
-                            _failedAt[job.LineKey] = DateTime.UtcNow.Ticks;
+                            RecordFail(job.LineKey, ClassifyFailReason(reason));
                             EmitFail(job, reason);
                             return;
                         }
                         if (resKey.Length > 0) SiteBreaker.RecordResolveOk(resKey);
+                        RememberPlayResolve(job.LineKey, rp, pid); // r58: probe already paid the resolve — let play reuse it (same episode, 3min TTL)
                         string uk = UrlCacheKey(rp.Url) + "|flag:" + (job.Line.Flag ?? "");
                         QVal cachedU;
                         var ulk = _urlLocks.GetOrAdd(uk, _ => new SemaphoreSlim(1, 1));
@@ -2440,31 +2563,29 @@ namespace PlayerShell
                             // r40: Emby lines never stream-probe — MediaStreams metadata is the real file resolution.
                             // Cat lines get a tight 6s budget and speed is measured from the probe's own download
                             // instead of a separate 9s test.
-                            (int w, int h, double mbps) dims = (rp.RealWidth, rp.RealHeight, 0);
-                            // r51b: HTTP precheck — a dead/unauthorized URL (403/404/410) fails in ~1-2s instead of
-                            // burning the full mpv first-frame window; the badge then shows the real reason.
+                            (int w, int h, double mbps, bool noFilm) dims = (rp.RealWidth, rp.RealHeight, 0, false);
+                            // r57: fast lane FIRST — its HTTP status subsumes the old r51b precheck: a dead or
+                            // unauthorized source now dies on the SAME request that tries the header parse, so
+                            // one round trip replaces two (precheck Range-0-0 + fast-lane GET both hit the URL).
                             if (string.IsNullOrEmpty(rp.Url) || rp.Url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || rp.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                             {
-                                var pre = await MpvPixelProber.PrecheckHttpAsync(rp.Url, rp.Headers, 4000, cts.Token).ConfigureAwait(false);
-                                if (!pre.ok)
-                                {
-                                    Storage.Log("Probe precheck HTTP " + pre.status + " flag=" + (job.Line.Flag ?? "") + " key=" + job.LineKey);
-                                    _failedAt[job.LineKey] = DateTime.UtcNow.Ticks;
-                                    EmitFail(job, "源拒发 HTTP " + pre.status);
-                                    return;
-                                }
-                            }
-                            if (!(dims.w >= 240 && dims.h >= 200))
-                            {
-                                // r41 HTTP fast lane: container/SPS parse over direct HTTP (no mpv spin-up), fallback to mpv.
+                                (int w, int h, double mbps, int st) fast = default;
+                                bool fastTransportErr = false;
                                 try
                                 {
-                                    var fast = await ProbeRealQualityFastAsync(rp.Url, rp.Headers, 4000, cts.Token).ConfigureAwait(false);
-                                    if (fast.w >= 240 && fast.h >= 200 && IsStandardProbedLabel(QualityFromLongSide(fast.w, fast.h)))
-                                        dims = fast;
+                                    fast = await ProbeRealQualityFastAsync(rp.Url, rp.Headers, 4000, cts.Token).ConfigureAwait(false);
                                 }
                                 catch (OperationCanceledException) when (cts.IsCancellationRequested) { throw; }
-                                catch { }
+                                catch { fastTransportErr = true; } // same rule as the old precheck: transport errors never kill the line
+                                if (!fastTransportErr && fast.st >= 400)
+                                {
+                                    Storage.Log("Probe precheck HTTP " + fast.st + " flag=" + (job.Line.Flag ?? "") + " key=" + job.LineKey);
+                                    RecordFail(job.LineKey, FailClsDeath);
+                                    EmitFail(job, "源拒发 HTTP " + fast.st);
+                                    return;
+                                }
+                                if (fast.w >= 240 && fast.h >= 200 && IsStandardProbedLabel(QualityFromLongSide(fast.w, fast.h)))
+                                    dims = (fast.w, fast.h, fast.mbps, false);
                             }
                             if (!(dims.w >= 240 && dims.h >= 200))
                             {
@@ -2472,7 +2593,8 @@ namespace PlayerShell
                                 if (!(dims.w >= 240 && dims.h >= 200))
                                     dims = await MpvPixelProber.ProbePixelsAsync(rp.Url, rp.Headers, 10000, cts.Token, job.ManualPriority).ConfigureAwait(false);
                                 // r51: manual probes get one extended retry — the user is waiting on exactly this line.
-                                if (!(dims.w >= 240 && dims.h >= 200) && job.ManualPriority && !PauseByPlayback && !cts.IsCancellationRequested)
+                                // r56: a poster-only / audio-only stream never gains a film track, so the 15s retry is pointless.
+                                if (!(dims.w >= 240 && dims.h >= 200) && !dims.noFilm && job.ManualPriority && !PauseByPlayback && !cts.IsCancellationRequested)
                                     dims = await MpvPixelProber.ProbePixelsAsync(rp.Url, rp.Headers, 15000, cts.Token, true).ConfigureAwait(false);
                             }
                             if (cts.IsCancellationRequested && ShouldRequeueForPlaybackCancel(PauseByPlayback, job.ManualPriority)) { RequeuePending(job); return; }
@@ -2496,9 +2618,18 @@ namespace PlayerShell
                             }
                             else
                             {
-                                Storage.Log("Probe fail pixel flag=" + (job.Line.Flag ?? "") + " key=" + job.LineKey + $" got={dims.w}x{dims.h} label={realLbl} paused={PauseByPlayback} ms={rsw.ElapsedMilliseconds} resMs={resMs}");
-                                _failedAt[job.LineKey] = DateTime.UtcNow.Ticks;
-                                EmitFail(job, "首帧超时（源可能需要会员令牌）");
+                                if (dims.noFilm)
+                                {
+                                    Storage.Log("Probe fail nofilm flag=" + (job.Line.Flag ?? "") + " key=" + job.LineKey + " ms=" + rsw.ElapsedMilliseconds);
+                                    RecordFail(job.LineKey, FailClsDeath);
+                                    EmitFail(job, "无正片轨（仅海报/图片轨或无视频轨）");
+                                }
+                                else
+                                {
+                                    Storage.Log("Probe fail pixel flag=" + (job.Line.Flag ?? "") + " key=" + job.LineKey + $" got={dims.w}x{dims.h} label={realLbl} paused={PauseByPlayback} ms={rsw.ElapsedMilliseconds} resMs={resMs}");
+                                    RecordFail(job.LineKey, FailClsTimeout);
+                                    EmitFail(job, "首帧超时（源可能需要会员令牌）");
+                                }
                             }
                         }
                         finally { try { ulk.Release(); } catch { } }
@@ -2507,14 +2638,14 @@ namespace PlayerShell
                     {
                         if (job.SpeedOnly) { if (PauseByPlayback) ReleaseSpeedOnlyCooldown(job.LineKey); return; }
                         if (ShouldRequeueForPlaybackCancel(PauseByPlayback, job.ManualPriority)) RequeuePending(job);
-                        else { try { _failedAt[job.LineKey] = DateTime.UtcNow.Ticks; } catch { } EmitFail(job, "探测中断"); }
+                        else { RecordFail(job.LineKey, FailClsError); EmitFail(job, "探测中断"); }
                         return;
                     }
                     catch
                     {
                         if (job.SpeedOnly) { if (PauseByPlayback) ReleaseSpeedOnlyCooldown(job.LineKey); return; }
                         if (cts.IsCancellationRequested && ShouldRequeueForPlaybackCancel(PauseByPlayback, job.ManualPriority)) { RequeuePending(job); return; }
-                        try { _failedAt[job.LineKey] = DateTime.UtcNow.Ticks; } catch { }
+                        RecordFail(job.LineKey, FailClsError);
                         EmitFail(job, "探测异常");
                     }
                     finally { _runCts.TryRemove(rid, out _); }

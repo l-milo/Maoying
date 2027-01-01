@@ -79,6 +79,10 @@ namespace PlayerShell
         private double _userSeekAfterLoad = 0; // r49 R1 A-04: user seek issued while resolving, applied to the new file
         private bool _advanceInProgress = false; // r49 R1 A-01: one EOF/片尾 advance per episode until first frame or user action
         private DateTime _epStartUtc = DateTime.MinValue; // r49 R1 F-01: entry → first-frame end-to-end baseline
+        // r59 播放反馈：per-episode sample-bookkeeping flags (ledger keyed by current line's ProbeKey).
+        private bool _fbEofDone = false;      // this episode already recorded a completion sample
+        private bool _fbStartSampled = false; // start-cost sample already recorded for this segment (kept across stall auto-reload)
+        private DateTime _fbStartUtc = DateTime.MinValue; // first-frame moment → watch-length bucketing
         private readonly object _mpvGate = new object(); // r49 R1 E-01: background mpv users vs mpv_terminate_destroy
         private int _loadSeq = 0;
         private ulong _asyncCmdSeq = 0;
@@ -484,6 +488,14 @@ namespace PlayerShell
             _lastMainSubLines = 0; _lastSecSubLines = 0;
             _curLineIdx = Math.Max(0, Math.Min(lineIdx, Math.Max(0, _candidate.Lines.Count - 1)));
             var ln = _candidate.Lines.Count > 0 ? _candidate.Lines[_curLineIdx] : null;
+            // r59: 结束上一播放段的记账（换线/换集；卡顿自动重载同线同集不结段、不重复记起播）
+            if (!fromAutoStall)
+            {
+                FbCloseSegment();
+                _fbEofDone = false;
+                _fbStartSampled = false;
+                _fbStartUtc = DateTime.MinValue;
+            }
             int mySeq = ++_loadSeq;
             _resolving = true;
             _gotFrame = false;
@@ -740,6 +752,7 @@ namespace PlayerShell
                 int curLine = _curLineIdx;
                 int lineCnt = (_candidate != null && _candidate.Lines != null) ? _candidate.Lines.Count : 0;
                 Storage.Log("Playback stall trigger: reason=" + reason + " stallSec=" + stallSec.ToString("0.0", CultureInfo.InvariantCulture) + " hadFrame=" + hadFrame + " pos=" + resumePos.ToString("0.0", CultureInfo.InvariantCulture) + " curLine=" + curLine + " lines=" + lineCnt + " cacheSpeedKBps=" + (cacheSpd / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " cacheDurSec=" + cacheDur.ToString("0.0", CultureInfo.InvariantCulture));
+                try { string fbk = FbKey(); if (fbk.Length > 0) PlayFeedback.Record(fbk, PlayFeedback.KindStall, 0); } catch { } // r59: 卡顿重连负样本（记给卡住的那条线）
 
                 bool switched = false;
                 if (HasUntriedLineFor(epIdx))
@@ -775,6 +788,7 @@ namespace PlayerShell
                     Storage.Log("P2 auto-reload already failed, offering one-click source switch banner");
                     // r51c: 播放失败反馈闭环——该线路 30min 排序降权 + 详情页徽章转失败态
                     try { AppServices.ReportPlaybackLineFailure(_cur != null ? _cur.LineUid : "", _cur != null ? _cur.SourceId : "", _cur != null ? _cur.SiteKey : ""); } catch { }
+                    try { string fbk = FbKey(); if (fbk.Length > 0) PlayFeedback.Record(fbk, PlayFeedback.KindFail, 0); } catch { } // r59: 重负样本
                 }
             }
             catch (Exception ex)
@@ -967,6 +981,30 @@ namespace PlayerShell
         // manual-marked skip-outro). LoadEpisodeAsync resets the per-episode EOF flags synchronously before the
         // old file is replaced, so the EOF paths could re-fire every 120ms tick (up to 8 resolves/sec). The guard
         // clears on the new episode's first frame. Natural-advance semantics (approved r38/批次2) unchanged.
+        // r59 播放反馈：当前线路的账本键（与画质缓存同键口径：站点|线路|集摘要）。
+        private string FbKey()
+        {
+            var c = _candidate;
+            if (c == null || c.Lines == null || _curLineIdx < 0 || _curLineIdx >= c.Lines.Count) return "";
+            var ln = c.Lines[_curLineIdx];
+            return ln != null ? (ln.ProbeKey ?? "") : "";
+        }
+
+        // r59 播放反馈：换线/换集/退出播放器时给上一播放段收尾记账——按已看时长分档
+        // （≥5min=longWatch 中性偏正，否则 shortWatch 轻负）；已记完播或没出过画面则不记。
+        private void FbCloseSegment()
+        {
+            try
+            {
+                if (_fbEofDone || !_gotFrame || _fbStartUtc == DateTime.MinValue) return;
+                string k = FbKey();
+                if (k.Length == 0) return;
+                double watchedMin = (DateTime.UtcNow - _fbStartUtc).TotalMinutes;
+                PlayFeedback.Record(k, watchedMin >= 5.0 ? PlayFeedback.KindLongWatch : PlayFeedback.KindShortWatch, 0);
+            }
+            catch { }
+        }
+
         private void TryAdvanceEpisode(string reason)
         {
             if (_advanceInProgress || _resolving || _closing || _cur == null) return;
@@ -2457,6 +2495,12 @@ namespace PlayerShell
                 DateTime nowUtc = DateTime.UtcNow;
 
                 // r38 P0 + r49 R1 A-01: AutoNext advance routed through the single guarded path.
+                if (eof && !_fbEofDone && _gotFrame && !seekingNow && _cur != null) // r59: 完播样本（任意 EOF 路径，含跳片尾到尾）
+                {
+                    _fbEofDone = true;
+                    string fbk = FbKey();
+                    if (fbk.Length > 0) PlayFeedback.Record(fbk, PlayFeedback.KindComplete, 0);
+                }
                 if (eof && !_autoNextFired && _cur != null && !_cur.IsMovie
                     && Storage.Settings.AutoNext && _cur.EpIndex + 1 < _cur.EpCount && !seekingNow)
                 {
@@ -2488,6 +2532,17 @@ namespace PlayerShell
                         long totalMs = _epStartUtc == DateTime.MinValue ? ffMs : (long)(DateTime.UtcNow - _epStartUtc).TotalMilliseconds;
                         Storage.Log("Load timing: playId=" + _loadSeq + " firstFrame=" + ffMs + "ms total=" + totalMs + "ms");
                         Storage.Log("State: playing seq=" + _loadSeq);
+                        if (!_fbStartSampled) // r59: 起播耗时入账本（≤8s 轻正 / ≥20s 轻负；中间档中性不记）
+                        {
+                            _fbStartSampled = true;
+                            _fbStartUtc = DateTime.UtcNow;
+                            string fbk = FbKey();
+                            if (fbk.Length > 0)
+                            {
+                                if (totalMs <= 8000) PlayFeedback.Record(fbk, PlayFeedback.KindStartFast, (int)Math.Min(int.MaxValue, totalMs));
+                                else if (totalMs >= 20000) PlayFeedback.Record(fbk, PlayFeedback.KindStartSlow, (int)Math.Min(int.MaxValue, totalMs));
+                            }
+                        }
                     }
                     if (!_resolving && _statusText != null && _statusText.Contains("加载")) _statusText = null;
                 }
@@ -2731,6 +2786,7 @@ namespace PlayerShell
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             _closing = true;
+            try { FbCloseSegment(); } catch { } // r59: 退出播放器按已看时长给当前线记账
             // r49 R1 E-01: drain in-flight background mpv calls before the destroy task starts (use-after-free guard).
             bool gateHeld = false;
             try { gateHeld = System.Threading.Monitor.TryEnter(_mpvGate, 1500); } finally { if (gateHeld) System.Threading.Monitor.Exit(_mpvGate); }

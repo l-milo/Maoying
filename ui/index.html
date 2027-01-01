@@ -818,22 +818,10 @@ function lineSortCmp(a, b) {
   if (d) return d;
   return String(a.lineUid || '').localeCompare(String(b.lineUid || ''));
 }
-function candMaxQEff(c) {
-  if (!c || !Array.isArray(c.lines) || !c.lines.length) return 0;
-  var m = 0;
-  for (var i = 0; i < c.lines.length; i++) { var v = lineEffectiveScore(c.lines[i]); if (v > m) m = v; }
-  return m;
-}
 // r50: 电影详情——集数维度整体退场（假集数劫持排序的老问题），全部按画质/网速说话
 function detailIsMovie() {
   var it = (S.detail && S.detail.item) || S.detailItem || {};
   return String(it.kind || '') === 'movie';
-}
-function candMaxEp(c) {
-  if (!c || !Array.isArray(c.lines) || !c.lines.length) return 0;
-  var m = 0;
-  for (var i = 0; i < c.lines.length; i++) { var v = lineEpCount(c.lines[i]); if (v > m) m = v; }
-  return m;
 }
 function candTotalEp(c) {
   if (!c || !Array.isArray(c.lines)) return 0;
@@ -856,14 +844,22 @@ function lineKeyCmp(a, b) {
   if (d) return d;
   return A.uid.localeCompare(B.uid);
 }
+// r54: rank sites by their REPRESENTATIVE line (the first line of the site's own line order —
+// sortDetailCollections sorts lines before candidates are compared). Never merge one line's
+// episode count with another line's quality: a 100-ep 720P site that also has a 5-ep 4K line
+// must rank as "100-ep 720P", not as a fake "100-ep 4K".
 function candSortKeyOf(c) {
+  var ls = (c && Array.isArray(c.lines)) ? c.lines : [];
+  var rep = ls.length ? ls[0] : null;
+  var repEp = (rep && !detailIsMovie()) ? lineEpCount(rep) : 0;
+  var repQ = rep ? lineEffectiveScore(rep) : 0;
   return detailIsMovie()
-    ? { mep: 0, mq: candMaxQEff(c), te: 0, id: String(c.id || '') }
-    : { mep: candMaxEp(c), mq: candMaxQEff(c), te: candTotalEp(c), id: String(c.id || '') };
+    ? { repEp: 0, repQ: repQ, te: 0, id: String(c.id || '') }
+    : { repEp: repEp, repQ: repQ, te: candTotalEp(c), id: String(c.id || '') };
 }
 function candKeyCmp(a, b) {
   var A = a.__ck || (a.__ck = candSortKeyOf(a)), B = b.__ck || (b.__ck = candSortKeyOf(b));
-  return (B.mep - A.mep) || (B.mq - A.mq) || (B.te - A.te) || A.id.localeCompare(B.id);
+  return (B.repEp - A.repEp) || (B.repQ - A.repQ) || (B.te - A.te) || A.id.localeCompare(B.id);
 }
 function sortDetailCollections(d) {
   d = d || S.detail;
@@ -2443,6 +2439,7 @@ function detailTopHTML() {
       '<div class="d-exp-row" id="dExpRow" style="display:' + (dExp ? 'block' : 'none') + '"><button type="button" class="d-exp-btn" id="dExpBtn" onclick="toggleDetailDescExpand()">' + (dExp ? '收起' : '展开') + '</button></div>' +
       '<div class="d-btns">' +
         '<button class="btn pri" onclick="playMain()">' + mainLabel + '</button>' +
+        '<button class="btn" onclick="smartPlayMain()" title="按当前综合排序直接播最优站点·最优线路（忽略历史站点偏好）">⚡ 智能优选</button>' +
         '<button class="btn ' + (isFav ? 'fav-on' : '') + '" onclick="toggleFavCurrent()">' + (isFav ? '★ 已收藏' : '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" style="vertical-align:-1px"><path d="m12 3.5 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1L12 17.4l-5.4 2.9 1.1-6.1-4.5-4.3 6.1-.8L12 3.5z"/></svg> 收藏') + '</button>' +
         (S.__detailDirect ? '<button class="btn" data-gs="' + esc(S.__detailDirectTitle || item.title || '') + '">搜全网同名</button>' : '') +
       '</div></div></div>';
@@ -2670,6 +2667,22 @@ function selectDetailLine(li) {
 }
 function setDetailSeg(i) { S.detailSel.segIdx = i; updateDetailIncremental(); }
 function setDetailOrder(o) { S.detailSel.order = o; updateDetailIncremental(); }
+
+async function smartPlayMain() {
+  var d = S.detail;
+  if (!d || !d.candidates || !d.candidates.length) { toast('片源还在准备中，稍等几秒'); return; }
+  var c = d.candidates[0];
+  if (!c || !c.lines || !c.lines.length) { toast('当前没有可用片源'); return; }
+  var epIdx = S.detailSel.epIdx || 0, rs = 0;
+  var h = latestHistoryFor(d.item ? d.item.title : '') || d.history || null;
+  if (h && h.epIndex != null) {
+    var ec = lineEpCount(c.lines[0]) || 1;
+    epIdx = Math.min(Math.max(0, h.epIndex || 0), Math.max(0, ec - 1));
+    rs = h.sec || 0;
+  }
+  toast('智能优选：已选综合最优线路', 2000);
+  await openPlayerAt(0, 0, epIdx, rs);
+}
 
 async function openPlayerAt(ci, li, epIdx, resumeSec, lineUid) {
   S.detailAutoPlay = false;
@@ -4710,7 +4723,7 @@ function resetDmUiDefault() {
   toast('弹幕设置已恢复默认');
 }
 
-var APP_BUILD_REVISION = 53;
+var APP_BUILD_REVISION = 59;
 var appUpdUi = { checking: false, downloading: false, percent: 0, text: '', tag: '', hasUpdate: false, patchAvailable: false, staged: false };
 
 function applyAppUpdState(st) {

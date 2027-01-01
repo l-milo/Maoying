@@ -4,5 +4,4 @@ bin/
 obj/
 PROJECT_NOTES.md
 NuGet.Config
-app.ico
 *.user

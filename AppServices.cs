@@ -51,6 +51,9 @@ namespace PlayerShell
         public string Remarks { get; set; } = "";
         public int TotalHint { get; set; }
         public string ItemKind { get; set; } = "";
+        // r57: cached representative-line sort key for the incremental probe-backfill resort (see ResortSessionAfterProbe).
+        public (int repEp, int repQ, int totalEp) R57KeyCache;
+        public bool R57KeyDirty = true;
         public List<CandLineView> Lines { get; set; } = new List<CandLineView>();
     }
 
@@ -1822,6 +1825,73 @@ namespace PlayerShell
             SortSessionCandidatesAndLines(null);
         }
 
+        // r54: 自检入口——候选站排序必须按代表线路的真实（集数,画质）组合，不得跨线路拼接最优假象
+        public static bool RepComboSortSelfProbe()
+        {
+            try
+            {
+                var s = new DetailSession { SessionId = "r54_repcombo_selfprobe" };
+                s.Item = new UnifiedItem { Kind = "series" }; // 明确剧集口径——UnifiedItem.Kind 默认是 movie
+                var a = new DetailCandidate { Id = "candA" };
+                a.Lines.Add(new CandLineView { LineUid = "A1", EpCount = 100, QualityReal = true, Quality = "720P", ProbeState = "probed" });
+                a.Lines.Add(new CandLineView { LineUid = "A2", EpCount = 5, QualityReal = true, Quality = "4K", ProbeState = "probed" });
+                var b = new DetailCandidate { Id = "candB" };
+                b.Lines.Add(new CandLineView { LineUid = "B1", EpCount = 100, QualityReal = true, Quality = "1080P", ProbeState = "probed" });
+                s.Candidates.Add(a);
+                s.Candidates.Add(b);
+                SortSessionCandidatesAndLines(s);
+                return s.Candidates.Count == 2
+                    && string.Equals(s.Candidates[0].Id, "candB", StringComparison.Ordinal)
+                    && string.Equals(s.Candidates[1].Id, "candA", StringComparison.Ordinal)
+                    && s.Candidates[1].Lines != null && s.Candidates[1].Lines.Count > 0
+                    && string.Equals(s.Candidates[1].Lines[0].LineUid, "A1", StringComparison.Ordinal);
+            }
+            catch { return false; }
+        }
+
+        // r57: 自检入口——增量重排（探测回填路径）结果必须与全量重排完全一致：同数据同口径只省工不变形
+        public static bool IncrementalResortParitySelfProbe()
+        {
+            try
+            {
+                DetailSession BuildSession()
+                {
+                    var s = new DetailSession { SessionId = "r57_parity" };
+                    s.Item = new UnifiedItem { Kind = "series" };
+                    var a = new DetailCandidate { Id = "candA" };
+                    a.Lines.Add(new CandLineView { LineUid = "A1", EpCount = 100, QualityReal = true, Quality = "720P", ProbeState = "probed" });
+                    a.Lines.Add(new CandLineView { LineUid = "A2", EpCount = 5, QualityReal = true, Quality = "4K", ProbeState = "probed" });
+                    var b = new DetailCandidate { Id = "candB" };
+                    b.Lines.Add(new CandLineView { LineUid = "B1", EpCount = 100, QualityReal = true, Quality = "720P", ProbeState = "probed" });
+                    var cc = new DetailCandidate { Id = "candC" };
+                    cc.Lines.Add(new CandLineView { LineUid = "C1", EpCount = 100, QualityReal = true, Quality = "1080P", ProbeState = "probed" });
+                    s.Candidates.Add(a); s.Candidates.Add(b); s.Candidates.Add(cc);
+                    return s;
+                }
+                var inc = BuildSession();
+                SortSessionCandidatesAndLines(inc); // 初始全量：键缓存就绪
+                inc.Candidates.First(x => x.Id == "candA").Lines[0].Quality = "1080P"; // 模拟一次探测回填
+                ResortSessionAfterProbe(inc, new[] { "candA" });
+
+                var full = BuildSession();
+                SortSessionCandidatesAndLines(full);
+                full.Candidates.First(x => x.Id == "candA").Lines[0].Quality = "1080P";
+                SortSessionCandidatesAndLines(full); // 全量重排对照
+
+                if (inc.Candidates.Count != full.Candidates.Count) return false;
+                for (int i = 0; i < inc.Candidates.Count; i++)
+                {
+                    if (!string.Equals(inc.Candidates[i].Id, full.Candidates[i].Id, StringComparison.Ordinal)) return false;
+                    var li = inc.Candidates[i].Lines; var lf = full.Candidates[i].Lines;
+                    if (li == null || lf == null || li.Count != lf.Count) return false;
+                    for (int j = 0; j < li.Count; j++)
+                        if (!string.Equals(li[j].LineUid, lf[j].LineUid, StringComparison.Ordinal)) return false;
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
         // r51c: 播放器 P2 两连失败回传——按 LineUid 定位线路，30min 排序降权 + 徽章转失败态并重排
         public static void ReportPlaybackLineFailure(string lineUid, string sourceId, string siteKey)
         {
@@ -1853,6 +1923,7 @@ namespace PlayerShell
         {            if (results == null || results.Count == 0) return;
             EnsureProbeHubWired();
             var touchedSessions = new HashSet<string>(StringComparer.Ordinal);
+            var touchedCands = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal); // r57: which candidates this batch touched (incremental resort)
             foreach (var r in results)
             {
                 if (r == null) continue;
@@ -1870,6 +1941,8 @@ namespace PlayerShell
                     if (c == null || c.Lines == null) continue;
                     var lv = c.Lines.FirstOrDefault(x => x != null && x.LineUid == r.LineUid);
                     if (lv == null) continue;
+                    if (!touchedCands.TryGetValue(r.SessionId, out var affSet)) { affSet = new HashSet<string>(StringComparer.Ordinal); touchedCands[r.SessionId] = affSet; }
+                    affSet.Add(c.Id); // r57: speed/quality/state changes all feed the line+candidate sort keys
                     if (r.SpeedOnlyUpdate)
                     {
                         if (r.Mbps > 0.01) lv.SpeedMbps = r.Mbps;
@@ -1910,7 +1983,10 @@ namespace PlayerShell
                 DetailSession sT;
                 if (_sessions.TryGetValue(sidT, out sT) && sT != null)
                 {
-                    lock (sT.SyncRoot) { SortSessionCandidatesAndLines(sT); PruneStage3PendingForSession(sT); }
+                    // r57: incremental resort — only the candidates this batch touched re-sort their lines;
+                    // everyone else reuses cached keys. Order identical to the old full re-sort.
+                    touchedCands.TryGetValue(sidT, out var affT);
+                    lock (sT.SyncRoot) { ResortSessionAfterProbe(sT, affT); PruneStage3PendingForSession(sT); }
                 }
             }
             ScheduleLineProbePush();
@@ -1982,32 +2058,53 @@ namespace PlayerShell
                 c.Lines = sorted;
                 if (sessionHasRawMap(s, c)) s.RawLinesMap[c.Id] = sorted.Select(v => { KeyValuePair<RawLine, CandLineView> kv; return s.LinesByUid.TryGetValue(v.LineUid, out kv) ? kv.Key : null; }).Where(x => x != null).ToList();
             }
-            // Compute the three sort keys once per candidate instead of inside comparator lambdas (was 3 full line scans per comparison).
-            var keyed = new List<(DetailCandidate c, int maxEp, int maxQ, int totalEp)>(s.Candidates.Count);
+            // r54: rank candidates by their REPRESENTATIVE line — the first line of the site's own line order —
+            // never by merging one line's episode count with another line's quality (a site with a 100-ep 720P
+            // line and a separate 5-ep 4K line must rank as "100-ep 720P", not as a fake "100-ep 4K").
+            // r57: full path also refreshes every candidate's cached key (the incremental path reuses them).
+            var keyed = new List<(DetailCandidate c, int repEp, int repQ, int totalEp)>(s.Candidates.Count);
             foreach (var c in s.Candidates)
             {
                 if (c == null) continue;
-                int maxEp = 0, maxQ = 0, totalEp = 0;
-                if (c.Lines != null)
-                {
-                    for (int i = 0; i < c.Lines.Count; i++)
-                    {
-                        var l = c.Lines[i];
-                        if (l == null) continue;
-                        int ep = isMovieSession ? 0 : QualityProbe.ClampEpToConsensus(l.EpCount, epConsS);
-                        totalEp += ep;
-                        if (ep > maxEp) maxEp = ep;
-                        int q = QualityProbe.EffectiveQualityScore(l.QualityReal, l.Quality, l.NominalQuality, l.ProbeState);
-                        if (q > maxQ) maxQ = q;
-                    }
-                }
-                keyed.Add((c, maxEp, maxQ, totalEp));
+                c.R57KeyCache = ComputeCandidateKey(c, isMovieSession, epConsS);
+                c.R57KeyDirty = false;
+                keyed.Add((c, c.R57KeyCache.repEp, c.R57KeyCache.repQ, c.R57KeyCache.totalEp));
             }
+            ApplyCandidateOrder(s, keyed);
+        }
+
+        // r57: representative-line key = the site's own line order's first line (r54 semantics, extracted
+        // so the full sort and the incremental probe-backfill resort share one implementation).
+        private static (int repEp, int repQ, int totalEp) ComputeCandidateKey(DetailCandidate c, bool isMovieSession, int epConsS)
+        {
+            int repEp = 0, repQ = 0, totalEp = 0;
+            var rep = (c.Lines != null && c.Lines.Count > 0) ? c.Lines[0] : null;
+            if (rep != null)
+            {
+                repEp = isMovieSession ? 0 : QualityProbe.ClampEpToConsensus(rep.EpCount, epConsS);
+                int es = QualityProbe.EffectiveQualityScore(rep.QualityReal, rep.Quality, rep.NominalQuality, rep.ProbeState);
+                if (!string.IsNullOrEmpty(rep.ProbeKey) && QualityProbe.ProbeHub.IsPlaybackFailedRecently(rep.ProbeKey)) es = 0; // 与 SortCandLines 同口径
+                repQ = es == 10 && rep.QualityScore > 0 ? rep.QualityScore * 10 - 1 : es;
+            }
+            if (c.Lines != null)
+            {
+                for (int i = 0; i < c.Lines.Count; i++)
+                {
+                    var l = c.Lines[i];
+                    if (l == null) continue;
+                    totalEp += isMovieSession ? 0 : QualityProbe.ClampEpToConsensus(l.EpCount, epConsS);
+                }
+            }
+            return (repEp, repQ, totalEp);
+        }
+
+        private static void ApplyCandidateOrder(DetailSession s, List<(DetailCandidate c, int repEp, int repQ, int totalEp)> keyed)
+        {
             keyed.Sort((a, b) =>
             {
-                int d = b.maxEp.CompareTo(a.maxEp);
+                int d = b.repEp.CompareTo(a.repEp);
                 if (d != 0) return d;
-                d = b.maxQ.CompareTo(a.maxQ);
+                d = b.repQ.CompareTo(a.repQ);
                 if (d != 0) return d;
                 d = b.totalEp.CompareTo(a.totalEp);
                 if (d != 0) return d;
@@ -2029,6 +2126,39 @@ namespace PlayerShell
                 s.DefaultLineIdx = BestLineIdxForCandidate(dc);
                 if (s.DefaultLineIdx < 0 || dc.Lines == null || s.DefaultLineIdx >= dc.Lines.Count) s.DefaultLineIdx = 0;
             }
+        }
+
+        // r57: probe-result backfill path — re-sort ONLY what the batch touched. Probe results never change
+        // episode counts, so the consensus is stable; affected candidates re-sort their own line lists and
+        // refresh their keys; every other candidate reuses its cached key. Final order is IDENTICAL to a
+        // full re-sort — we only stop rescanning untouched sites on every streaming probe result.
+        internal static void ResortSessionAfterProbe(DetailSession s, ICollection<string> affectedCandIds)
+        {
+            if (s == null || s.Candidates == null || affectedCandIds == null || affectedCandIds.Count == 0) return;
+            bool isMovieSession = s.Item != null && string.Equals(s.Item.Kind, "movie", StringComparison.OrdinalIgnoreCase);
+            int epConsS = isMovieSession ? 0 : QualityProbe.ConsensusEpCountBySite(s.Candidates.Where(c2 => c2 != null && c2.Lines != null).Select(c2 => c2.Lines.Where(l2 => l2 != null).Select(l2 => l2.EpCount)));
+            var affected = new HashSet<string>(affectedCandIds, StringComparer.Ordinal);
+            foreach (var c in s.Candidates)
+            {
+                if (c == null || c.Lines == null || c.Lines.Count == 0) continue;
+                if (!affected.Contains(c.Id)) continue;
+                var sorted = SortCandLines(c.Lines, epConsS, isMovieSession);
+                if (LineOrderEquals(c.Lines, sorted)) continue;
+                c.Lines = sorted;
+                if (sessionHasRawMap(s, c)) s.RawLinesMap[c.Id] = sorted.Select(v => { KeyValuePair<RawLine, CandLineView> kv; return s.LinesByUid.TryGetValue(v.LineUid, out kv) ? kv.Key : null; }).Where(x => x != null).ToList();
+            }
+            var keyed = new List<(DetailCandidate c, int repEp, int repQ, int totalEp)>(s.Candidates.Count);
+            foreach (var c in s.Candidates)
+            {
+                if (c == null) continue;
+                if (affected.Contains(c.Id) || c.R57KeyDirty)
+                {
+                    c.R57KeyCache = ComputeCandidateKey(c, isMovieSession, epConsS);
+                    c.R57KeyDirty = false;
+                }
+                keyed.Add((c, c.R57KeyCache.repEp, c.R57KeyCache.repQ, c.R57KeyCache.totalEp));
+            }
+            ApplyCandidateOrder(s, keyed);
         }
 
         private static bool sessionHasRawMap(DetailSession s, DetailCandidate c) => s.RawLinesMap != null;
@@ -2053,7 +2183,7 @@ namespace PlayerShell
             if (lines.Count == 0) return new List<CandLineView>();
             if (lines.Count == 1) return lines[0] == null ? new List<CandLineView>() : new List<CandLineView> { lines[0] };
             // Keys computed once per line (was recomputed inside the comparator for every comparison).
-            var keyed = new List<(CandLineView l, int ep, int q, double sp, string uid)>(lines.Count);
+            var keyed = new List<(CandLineView l, int ep, int q, int trust, double sp, string uid)>(lines.Count);
             for (int i = 0; i < lines.Count; i++)
             {
                 var l = lines[i];
@@ -2062,7 +2192,9 @@ namespace PlayerShell
                 if (!string.IsNullOrEmpty(l.ProbeKey) && QualityProbe.ProbeHub.IsPlaybackFailedRecently(l.ProbeKey)) es = 0; // r51c: 播放失败降权
                 int q = es == 10 && l.QualityScore > 0 ? l.QualityScore * 10 - 1 : es;
                 int epk = ignoreEp ? 0 : (epConsensus > 0 ? QualityProbe.ClampEpToConsensus(l.EpCount, epConsensus) : l.EpCount);
-                keyed.Add((l, epk, q, l.SpeedMbps, l.LineUid));
+                int trust = PlayFeedback.TrustScore(l.ProbeKey); // r59: 同画质档内的播放信任分（无样本 → 中性 50）
+                if (trust < 0) trust = 50;
+                keyed.Add((l, epk, q, trust, l.SpeedMbps, l.LineUid));
             }
             if (keyed.Count == 0) return new List<CandLineView>();
             if (keyed.Count == 1) return new List<CandLineView> { keyed[0].l };
@@ -2071,6 +2203,8 @@ namespace PlayerShell
                 int d = b.ep.CompareTo(a.ep);
                 if (d != 0) return d;
                 d = b.q.CompareTo(a.q);
+                if (d != 0) return d;
+                d = b.trust.CompareTo(a.trust); // r59: 画质档内信任优先（画质铁律不被信任推翻）
                 if (d != 0) return d;
                 d = b.sp.CompareTo(a.sp);
                 if (d != 0) return d;
@@ -2224,7 +2358,7 @@ namespace PlayerShell
                 if (force)
                 {
                     SubmitTargetedForceJobsLocked(s, selC, true, firstLineUid);
-                    SortSessionCandidatesAndLines(s);
+                    ResortSessionAfterProbe(s, new[] { selC.Id }); // r57: targeted force → incremental resort
                     return;
                 }
 
@@ -2602,7 +2736,7 @@ namespace PlayerShell
                     lv.ProbeState = (!string.IsNullOrEmpty(lv.NominalQuality) && !string.Equals(lbl, lv.NominalQuality, StringComparison.OrdinalIgnoreCase)) ? "downgraded" : "probed";
                     _pendingLineProbeUpdates.Enqueue(new { candId = c.Id, lineUid = lv.LineUid, quality = lv.Quality ?? "", nominalQuality = lv.NominalQuality ?? "", qualityReal = true, probeState = lv.ProbeState, realWidth = pw, realHeight = ph, speedMbps = Math.Round(lv.SpeedMbps, 2) });
                     ScheduleLineProbePush();
-                    lock (s.SyncRoot) { SortSessionCandidatesAndLines(s); }
+                    lock (s.SyncRoot) { ResortSessionAfterProbe(s, new[] { c.Id }); } // r57: single-line retest → incremental resort
                     return true;
                 }
             }
@@ -3347,23 +3481,35 @@ namespace PlayerShell
             if (cand.SourceKind != "emby" && Storage.Settings != null && Storage.Settings.BlockLoginNetdisk && AppRules.IsLoginNetdiskFlag(line.Flag))
                 throw new Exception("该线路属于需登录网盘，已被「屏蔽需登录网盘」开关拦截；请换用免登或在线线路");
 
-            ResolvedPlay rp;
-            if (cand.SourceKind == "cat")
+            ResolvedPlay rp = null;
+            // r58: reuse the probe's fresh resolve when it exists for the SAME episode — play skips a whole
+            // cat-site resolve (up to 12~30s) when a probe ran on this line seconds ago.
+            string prKey = lView != null ? lView.ProbeKey : "";
+            bool playResolveReused = QualityProbe.ProbeHub.TryGetFreshPlayResolve(prKey, ep.PlayId, out var cachedRp);
+            if (playResolveReused)
             {
-                if (!s.Targets.TryGetValue(cand.Id, out var tg) || tg.Item1 == null || tg.Item3 == null) throw new Exception("猫源站点句柄失效");
-                var ch = CatManager.ForSource(tg.Item3);
-                rp = await ch.PlaySiteAsync(tg.Item1, line.Flag, ep.PlayId, 30000, string.IsNullOrEmpty(cand.VodId) ? s.Item.VodId : cand.VodId);
+                rp = cachedRp;
+                Storage.Log("Play resolve cache hit key=" + prKey);
             }
-            else if (cand.SourceKind == "json")
+            if (rp == null)
             {
-                if (!s.Targets.TryGetValue(cand.Id, out var tg) || tg.Item2 == null) throw new Exception("JSON 源站点句柄失效");
-                rp = await Json.PlayAsync(tg.Item2, line.Flag, ep.PlayId);
-            }
-            else
-            {
-                var src = FindSource(cand.SourceId);
-                if (src == null) throw new Exception("找不到对应的 Emby 源配置");
-                rp = await Emby.PlayAsync(src, line.Flag, ep.PlayId);
+                if (cand.SourceKind == "cat")
+                {
+                    if (!s.Targets.TryGetValue(cand.Id, out var tg) || tg.Item1 == null || tg.Item3 == null) throw new Exception("猫源站点句柄失效");
+                    var ch = CatManager.ForSource(tg.Item3);
+                    rp = await ch.PlaySiteAsync(tg.Item1, line.Flag, ep.PlayId, 30000, string.IsNullOrEmpty(cand.VodId) ? s.Item.VodId : cand.VodId);
+                }
+                else if (cand.SourceKind == "json")
+                {
+                    if (!s.Targets.TryGetValue(cand.Id, out var tg) || tg.Item2 == null) throw new Exception("JSON 源站点句柄失效");
+                    rp = await Json.PlayAsync(tg.Item2, line.Flag, ep.PlayId);
+                }
+                else
+                {
+                    var src = FindSource(cand.SourceId);
+                    if (src == null) throw new Exception("找不到对应的 Emby 源配置");
+                    rp = await Emby.PlayAsync(src, line.Flag, ep.PlayId);
+                }
             }
 
             var skip = Storage.PeekSkip(s.Item.Title);
